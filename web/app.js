@@ -129,9 +129,12 @@ async function showJob(id) {
 // ---------- library (explorer) ----------
 let lib = { path: '', parts: [], entries: [], sel: new Set(), vdj: {} };
 
+let libSeq = 0;
 async function loadLibrary(path = lib.path) {
+  const seq = ++libSeq;
   await run(async () => {
     const d = await api('/api/fs?path=' + encodeURIComponent(path));
+    if (seq !== libSeq) return; // a newer load was started; don't let this older response overwrite it
     lib = { ...lib, path: d.path, parts: d.parts, entries: d.entries, vdj: d.vdj, sel: new Set() };
     renderLibrary();
   });
@@ -204,9 +207,12 @@ const artFiltered = () => {
     && (!g || (g === '__unsorted' ? !a.configured : a.genre === g)) && (!t || a.tracked));
 };
 
+let artSeq = 0;
 async function loadArtists() {
+  const seq = ++artSeq;
   await run(async () => {
     const d = await api('/api/artists');
+    if (seq !== artSeq) return;
     art.artists = d.artists; art.genres = d.genres; art.dflt = d.default_genre;
     const sel = $('#artGenre'), cur = sel.value;
     sel.innerHTML = `<option value="">All genres</option><option value="__unsorted">Unsorted (${esc(d.default_genre)})</option>` + d.genres.map((g) => `<option>${esc(g)}</option>`).join('');

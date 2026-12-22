@@ -56,3 +56,11 @@ Opens a panel at `http://127.0.0.1:8080/` (loopback only; foreign Host/Origin he
 - **Artists & genres**: all known artists, filter by genre/unsorted, bulk-assign a genre (the folder is re-filed; while a job runs the move waits until it finishes). *Identify artists* fills in names for ids and matches folders in the default genre to artists.
 - **Tracked**: star artists (here, in Artists or in the Library) or paste an artist link. *Download all tracked* / *selected* updates just those artists and reports new tracks per artist and album, kept per run.
 - **VirtualDJ**: `database.xml` is found under `Documents\VirtualDJ` (or set `vdj_database` in `config.json`) and is **only read**. Moving/deleting files does not update it, so cues/beatgrids stay on the old path; the tab lists entries whose file is gone and where a same-named file now is.
+
+### UI check
+
+`tests/ui/check.mjs` drives the panel in headless Chrome/Edge (via `puppeteer-core`) against a throwaway library and VirtualDJ sample, with the server in `--offline` mode:
+
+    cargo build && cd tests/ui && npm install && node check.mjs [path-to-chrome]
+
+It writes screenshots to a temp folder and never touches your library or config.
