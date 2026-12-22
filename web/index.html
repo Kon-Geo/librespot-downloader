@@ -145,8 +145,8 @@
     <div class="card mb-3"><div class="card-body">
       <h5>VirtualDJ library</h5>
       <p class="mb-1" id="vdjInfo"></p>
-      <p class="text-body-secondary small mb-2">The database is only ever read. Moving or deleting files here does <b>not</b> update VirtualDJ, so cue points and beatgrids of moved files stay attached to the old path until you re-point them in VirtualDJ.</p>
-      <button class="btn btn-sm btn-outline-secondary" data-act="vdjStale">Check for entries whose file is gone</button>
+      <p class="text-body-secondary small mb-2">The database is only ever read. Moving or deleting files here does <b>not</b> update VirtualDJ, so cue points and beatgrids of moved files stay attached to the old path. <i>Repair</i> below can point those entries at the file's new location. It only writes after you preview and confirm, with VirtualDJ closed, and makes a backup first.</p>
+      <button class="btn btn-sm btn-outline-secondary" data-act="vdjPlan">Check VirtualDJ paths</button>
     </div></div>
     <div id="vdjStale"></div>
   </section>

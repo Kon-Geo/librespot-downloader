@@ -86,7 +86,11 @@ try {
   await tab('library');
   rows = await rowsText();
   check('library: root lists genre folders incl. Greek name', ['Generic', 'Rock', 'Λαικά'].every((g) => rows.some((r) => r.includes(g))), rows.join(' | '));
-  for (const part of ['Rock', 'Band', 'Big Album']) { await page.evaluate((p) => [...document.querySelectorAll('#libBody a[data-act=nav]')].find((a) => a.textContent === p).click(), part); await sleep(400); }
+  for (const part of ['Rock', 'Band', 'Big Album']) {
+    await page.waitForFunction((p) => [...document.querySelectorAll('#libBody a[data-act=nav]')].some((a) => a.textContent === p), { timeout: 8000 }, part);
+    await page.evaluate((p) => [...document.querySelectorAll('#libBody a[data-act=nav]')].find((a) => a.textContent === p).click(), part);
+  }
+  await page.waitForFunction(() => document.querySelector('#libBody').innerText.includes('Song One'), { timeout: 8000 });
   rows = await rowsText();
   const one = rows.find((r) => r.includes('Song One')) || '';
   check('library: VirtualDJ BPM/key/length/bitrate/cues shown', /120\.0/.test(one) && /Am/.test(one) && /3:20/.test(one) && /900/.test(one) && /analysed/.test(one), one);
@@ -163,9 +167,25 @@ try {
   await tab('vdj');
   await page.waitForFunction(() => document.querySelector('#vdjInfo').innerText.includes('vdj.xml'), { timeout: 5000 }).catch(() => {});
   check('vdj: database path and song count shown', /2/.test(await text('#vdjInfo')) && (await text('#vdjInfo')).includes('vdj.xml'), await text('#vdjInfo'));
-  await click('[data-act=vdjStale]');
+  await click('[data-act=vdjPlan]');
   await page.waitForFunction(() => document.querySelector('#vdjStale').innerText.includes('no longer exists'), { timeout: 8000 });
-  check('vdj: stale entry reported', (await text('#vdjStale')).includes('Gone'));
+  const plan = await text('#vdjStale');
+  check('vdj: stale entry found and matched to its new file by track id', plan.includes('Gone') && plan.includes('Song Two') && plan.includes('track id'), plan);
+  const running = await page.evaluate(async () => (await (await fetch('/api/vdj/repair')).json()).vdj_running);
+  if (running === false) {
+    await click('[data-act=vdjApply]');
+    await page.waitForSelector('#askOk', { visible: true }); await sleep(500);
+    check('vdj: repair asks for confirmation naming the database', (await text('#askText')).includes('vdj.xml'));
+    await click('#askOk');
+    await waitToast(/Repaired 1 entries/);
+    const xml = fs.readFileSync(vdjPath, 'utf8');
+    check('vdj: database rewritten to the new path', xml.includes('Band - Song Two') && !xml.includes('Old Place'));
+    check('vdj: timestamped backup of the original exists', fs.readdirSync(work).some((f) => f.startsWith('vdj.xml.lsd-backup-')));
+    await page.waitForFunction(() => document.querySelector('#vdjStale').innerText.includes('Every VirtualDJ entry'), { timeout: 8000 });
+    check('vdj: plan is clean after repair', true);
+  } else {
+    check('vdj: apply is disabled while VirtualDJ is running (or its state is unknown)', await page.$eval('[data-act=vdjApply]', (b) => b.disabled));
+  }
   await tab('log');
   check('log tab opens', await page.$eval('#log', (e) => !!e));
 

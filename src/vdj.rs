@@ -124,6 +124,155 @@ impl VdjIndex {
     }
 }
 
+// ---------- path repair ----------
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Repair {
+    pub from: String,
+    pub to: String,
+    /// "track id" or "file name": what the match was based on.
+    pub how: &'static str,
+    pub cues: u32,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Skip {
+    pub path: String,
+    pub reason: String,
+    pub cues: u32,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Plan {
+    pub total_under_root: usize,
+    pub repairs: Vec<Repair>,
+    pub skipped: Vec<Skip>,
+}
+
+/// Works out which VirtualDJ entries under `root_abs` point at a missing file and where each one
+/// went. Only unambiguous matches become repairs: the file's track id (the `(<id>)` suffix this
+/// downloader writes) first, then an identical file name. `disk` is every file under the library.
+pub fn plan(index: &VdjIndex, root_abs: &str, disk: &[std::path::PathBuf], exists: impl Fn(&str) -> bool) -> Plan {
+    let mut prefix = norm_key(root_abs);
+    if !prefix.ends_with('\\') { prefix.push('\\'); }
+    let mut by_id: HashMap<String, Vec<String>> = HashMap::new();
+    let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
+    for p in disk {
+        let full = p.to_string_lossy().replace('/', "\\");
+        let name = full.rsplit('\\').next().unwrap_or("").to_lowercase();
+        if let Some(id) = track_id_of(&name) {
+            by_id.entry(id).or_default().push(full.clone());
+        }
+        by_name.entry(name).or_default().push(full);
+    }
+    let mut stale: Vec<&VdjSong> = index.songs.iter()
+        .filter(|(k, song)| k.starts_with(&prefix) && !exists(&song.path))
+        .map(|(_, song)| song)
+        .collect();
+    stale.sort_by(|a, b| a.path.cmp(&b.path));
+    let total_under_root = index.songs.keys().filter(|k| k.starts_with(&prefix)).count();
+    let (mut repairs, mut skipped): (Vec<Repair>, Vec<Skip>) = (Vec::new(), Vec::new());
+    let mut claimed: HashMap<String, String> = HashMap::new(); // target key -> source path
+    for song in stale {
+        let name = song.path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+        let skip = |reason: &str| Skip { path: song.path.clone(), reason: reason.into(), cues: song.cues };
+        let (cands, how) = match track_id_of(&name).and_then(|id| by_id.get(&id)) {
+            Some(c) => (c.clone(), "track id"),
+            None => (by_name.get(&name).cloned().unwrap_or_default(), "file name"),
+        };
+        let target = match cands.as_slice() {
+            [] => { skipped.push(skip("no file with this id or name in the library")); continue; }
+            [one] => one.clone(),
+            _ => { skipped.push(skip("several files match; not guessing")); continue; }
+        };
+        let tkey = norm_key(&target);
+        if index.songs.contains_key(&tkey) {
+            skipped.push(skip("the new location already has its own VirtualDJ entry"));
+            continue;
+        }
+        if let Some(other) = claimed.get(&tkey) {
+            skipped.push(skip(&format!("same target as {}", other)));
+            continue;
+        }
+        claimed.insert(tkey, song.path.clone());
+        repairs.push(Repair { from: song.path.clone(), to: target, how, cues: song.cues });
+    }
+    Plan { total_under_root, repairs, skipped }
+}
+
+/// The track id from a `... (<22 chars>).ext` file name.
+fn track_id_of(file_name: &str) -> Option<String> {
+    let stem = file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(file_name);
+    crate::fs::split_id_suffix(stem).map(|(_, id)| id)
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+}
+
+/// Rewrites `<Song FilePath="...">` values listed in `map` (old path key -> new path) and leaves every
+/// other byte of the document alone. Returns the new text and how many entries changed.
+pub fn rewrite_paths(xml: &str, map: &HashMap<String, String>) -> (String, usize) {
+    const OPEN: &str = "<Song FilePath=\"";
+    let (mut out, mut rest, mut changed) = (String::with_capacity(xml.len()), xml, 0);
+    while let Some(i) = rest.find(OPEN) {
+        let start = i + OPEN.len();
+        let Some(len) = rest[start..].find('"') else { break };
+        let raw = &rest[start..start + len];
+        out.push_str(&rest[..start]);
+        let path = quick_xml::escape::unescape(raw).map(|c| c.into_owned()).unwrap_or_else(|_| raw.to_string());
+        match map.get(&norm_key(&path)) {
+            Some(new) => { out.push_str(&xml_escape(new)); changed += 1; }
+            None => out.push_str(raw),
+        }
+        rest = &rest[start + len..];
+    }
+    out.push_str(rest);
+    (out, changed)
+}
+
+/// Applies `repairs` to the database file: refuses nothing itself (callers check VirtualDJ isn't
+/// running), but backs the file up first, writes atomically, re-parses the result and restores the
+/// backup if anything doesn't add up. Returns the backup path.
+pub fn apply_repairs(db: &Path, repairs: &[Repair]) -> Result<PathBuf, String> {
+    let original = fs::read(db).map_err(|e| format!("Can't read {}: {}", db.display(), e))?;
+    let text = String::from_utf8(original.clone()).map_err(|_| "database.xml is not valid UTF-8; not touching it".to_string())?;
+    let before = parse(text.as_bytes())?;
+    let map: HashMap<String, String> = repairs.iter().map(|r| (norm_key(&r.from), r.to.clone())).collect();
+    let (new_text, changed) = rewrite_paths(&text, &map);
+    if changed != repairs.len() {
+        return Err(format!("Expected to change {} entries but matched {}; nothing written", repairs.len(), changed));
+    }
+    let after = parse(new_text.as_bytes()).map_err(|e| format!("Result would not parse ({}); nothing written", e))?;
+    let ok = after.len() == before.len()
+        && repairs.iter().all(|r| after.contains_key(&norm_key(&r.to)) && !after.contains_key(&norm_key(&r.from)));
+    if !ok {
+        return Err("Verification of the rewritten database failed; nothing written".into());
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let backup = db.with_file_name(format!("{}.lsd-backup-{}", db.file_name().and_then(|n| n.to_str()).unwrap_or("database.xml"), stamp));
+    fs::write(&backup, &original).map_err(|e| format!("Backup failed, nothing written: {}", e))?;
+    let tmp = db.with_extension("xml.lsd-tmp");
+    let write = fs::write(&tmp, new_text.as_bytes()).and_then(|_| fs::rename(&tmp, db));
+    if let Err(e) = write {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Write failed ({}); database is unchanged, backup at {}", e, backup.display()));
+    }
+    Ok(backup)
+}
+
+/// `Some(true/false)` if we could tell whether VirtualDJ is running; `None` if we couldn't.
+pub fn is_running() -> Option<bool> {
+    let out = if cfg!(windows) {
+        std::process::Command::new("tasklist").args(["/FI", "IMAGENAME eq VirtualDJ.exe", "/NH"]).output().ok()?
+    } else {
+        let o = std::process::Command::new("pgrep").args(["-i", "virtualdj"]).output().ok()?;
+        return Some(o.status.success());
+    };
+    if !out.status.success() { return None; }
+    Some(String::from_utf8_lossy(&out.stdout).to_lowercase().contains("virtualdj.exe"))
+}
+
 /// Finds database.xml when the config doesn't say where it is.
 pub fn detect_database() -> Option<PathBuf> {
     let mut candidates = Vec::new();
@@ -227,6 +376,113 @@ mod tests {
         assert_eq!(index.count_under(r"C:\Music\Rock"), 1);
         assert_eq!(index.count_under(r"C:\Music"), 3);
         assert_eq!(index.count_under(r"C:\Mus"), 0);
+    }
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("lsd-vdj-{}-{}", std::process::id(), name));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    const ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
+
+    fn doc(paths: &[&str]) -> String {
+        let songs: String = paths.iter().map(|p| format!(" <Song FilePath=\"{}\" FileSize=\"1\">\n  <Infos SongLength=\"7\"/>\n  <Poi Type=\"cue\" Num=\"1\"/>\n </Song>\n", xml_escape(p))).collect();
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<VirtualDJ_Database Version=\"2025\">\n{}</VirtualDJ_Database>", songs)
+    }
+
+    #[test]
+    fn plan_matches_by_id_then_name_and_refuses_ambiguity() {
+        let old_id = format!(r"C:\Lib\Generic\A\x\A - S ({ID}).mp3");
+        let old_name = r"C:\Lib\Generic\A\x\plain.webm";
+        let old_two = r"C:\Lib\Generic\A\x\twice.webm";
+        let old_none = r"C:\Lib\Generic\A\x\lost.webm";
+        let outside = r"D:\Else\x.mp3";
+        let index = VdjIndex { songs: parse(doc(&[&old_id, old_name, old_two, old_none, outside]).as_bytes()).unwrap() };
+        let disk: Vec<PathBuf> = [
+            format!(r"C:\Lib\Rock\A\x\A - S ({ID}).flac"), // same id, new genre and format
+            r"C:\Lib\Rock\A\x\plain.webm".into(),
+            r"C:\Lib\Rock\A\x\twice.webm".into(), r"C:\Lib\Pop\A\x\twice.webm".into(),
+        ].iter().map(PathBuf::from).collect();
+        let p = plan(&index, r"C:\Lib", &disk, |_| false);
+        assert_eq!(p.total_under_root, 4);
+        assert_eq!(p.repairs.len(), 2);
+        let by_from: HashMap<_, _> = p.repairs.iter().map(|r| (r.from.as_str(), r)).collect();
+        assert_eq!(by_from[old_id.as_str()].how, "track id");
+        assert!(by_from[old_id.as_str()].to.ends_with(".flac"));
+        assert_eq!(by_from[old_name].how, "file name");
+        let reasons: HashMap<_, _> = p.skipped.iter().map(|s| (s.path.as_str(), s.reason.as_str())).collect();
+        assert!(reasons[old_two].contains("several"));
+        assert!(reasons[old_none].contains("no file"));
+        assert!(!reasons.contains_key(outside), "entries outside the library are never touched");
+    }
+
+    #[test]
+    fn plan_skips_when_target_already_has_an_entry() {
+        let old = r"C:\Lib\Generic\a.mp3";
+        let new = r"C:\Lib\Rock\a.mp3";
+        let index = VdjIndex { songs: parse(doc(&[old, new]).as_bytes()).unwrap() };
+        let p = plan(&index, r"C:\Lib", &[PathBuf::from(new)], |path| path == new);
+        assert!(p.repairs.is_empty());
+        assert!(p.skipped[0].reason.contains("already"));
+    }
+
+    #[test]
+    fn rewrite_changes_only_listed_paths_and_keeps_every_other_byte() {
+        let a = r#"C:\Lib\Generic\Nikos & Co - "Quote" [x].mp3"#;
+        let b = r"C:\Lib\Generic\keep.mp3";
+        let c = r"C:\Lib\Generic\Don't Stop.mp3";
+        let xml = doc(&[a, b, c]);
+        assert!(xml.contains("Don&apos;t Stop"), "apostrophes are written the way VirtualDJ writes them");
+        let map = HashMap::from([(norm_key(a), r#"C:\Lib\Λαικά\Nikos & Co - "Quote" [x].mp3"#.to_string())]);
+        let (out, n) = rewrite_paths(&xml, &map);
+        assert_eq!(n, 1);
+        assert_eq!(out.replace("Λαικά", "Generic"), xml, "only the path text differs");
+        let parsed = parse(out.as_bytes()).unwrap();
+        assert!(parsed.contains_key(&norm_key(r#"C:\Lib\Λαικά\Nikos & Co - "Quote" [x].mp3"#)));
+        assert!(parsed.contains_key(&norm_key(b)) && parsed.contains_key(&norm_key(c)) && parsed.len() == 3);
+    }
+
+    #[test]
+    fn apply_backs_up_verifies_and_rewrites_the_file() {
+        let dir = tmpdir("apply");
+        let db = dir.join("database.xml");
+        let old = r"C:\Lib\Generic\a.mp3";
+        let new = r"C:\Lib\Rock\a.mp3";
+        let xml = doc(&[old, r"C:\Lib\Generic\b.mp3"]);
+        fs::write(&db, &xml).unwrap();
+        let repairs = vec![Repair { from: old.into(), to: new.into(), how: "file name", cues: 1 }];
+        let backup = apply_repairs(&db, &repairs).unwrap();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), xml, "backup is the untouched original");
+        let after = parse(&fs::read(&db).unwrap()).unwrap();
+        assert!(after.contains_key(&norm_key(new)) && !after.contains_key(&norm_key(old)) && after.len() == 2);
+        // a repair that matches nothing must not write anything
+        let before = fs::read_to_string(&db).unwrap();
+        let bad = vec![Repair { from: r"C:\Nope.mp3".into(), to: r"C:\Lib\x.mp3".into(), how: "file name", cues: 0 }];
+        assert!(apply_repairs(&db, &bad).is_err());
+        assert_eq!(fs::read_to_string(&db).unwrap(), before);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `VDJ_DB=path cargo test real_database -- --ignored`: a no-op rewrite must reproduce the real file exactly.
+    #[test]
+    #[ignore]
+    fn real_database_survives_a_no_op_rewrite() {
+        let path = std::env::var("VDJ_DB").expect("set VDJ_DB");
+        let text = fs::read_to_string(path).unwrap();
+        let songs = parse(text.as_bytes()).unwrap();
+        let first = songs.values().next().unwrap();
+        // map one entry to itself: exercises unescape + escape on real paths
+        let map = HashMap::from([(norm_key(&first.path), first.path.clone())]);
+        let (out, n) = rewrite_paths(&text, &map);
+        println!("{} songs, first entry rewritten: {}", songs.len(), n);
+        assert_eq!(out, text);
+        // and every entry mapped to itself must also be identical
+        let all: HashMap<_, _> = songs.values().map(|s| (norm_key(&s.path), s.path.clone())).collect();
+        let (out, n) = rewrite_paths(&text, &all);
+        assert_eq!(n, songs.len());
+        assert_eq!(out, text, "escaping/unescaping every real path round-trips exactly");
     }
 
     #[test]

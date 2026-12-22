@@ -62,7 +62,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/fs/rename", post(api_rename))
         .route("/api/fs/move", post(api_move))
         .route("/api/fs/delete", post(api_delete))
-        .route("/api/vdj/stale", get(api_vdj_stale))
+        .route("/api/vdj/repair", get(api_vdj_repair_plan))
+        .route("/api/vdj/repair/apply", post(api_vdj_repair_apply))
         .layer(middleware::from_fn(host_guard))
         .with_state(shared)
 }
@@ -464,44 +465,63 @@ async fn api_delete(State(s): State<Arc<Shared>>, Json(req): Json<DeleteReq>) ->
     Ok(Json(json!({ "ok": true, "deleted": deleted, "errors": errors, "vdj_affected": affected })))
 }
 
-/// VirtualDJ entries under the library whose file no longer exists, with a guess at where it went (same file name).
-async fn api_vdj_stale(State(s): State<Arc<Shared>>) -> Res {
-    let root = root_of(&s);
+fn scan_disk(root: &Path) -> Vec<PathBuf> {
+    let (mut files, mut stack) = (Vec::new(), vec![root.to_path_buf()]);
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() { stack.push(p); } else { files.push(p); }
+        }
+    }
+    files
+}
+
+/// Which VirtualDJ entries under the library point at a missing file, and where each one went.
+fn compute_plan(s: &Shared) -> Result<(crate::vdj::Plan, PathBuf), (StatusCode, Json<Value>)> {
+    let root = root_of(s);
+    let (index, error, path) = vdj_for(s);
+    let (Some(index), Some(db)) = (index, path) else {
+        return Err(bad(error.unwrap_or_else(|| "VirtualDJ database not found".into())));
+    };
+    let disk = scan_disk(&root);
+    Ok((crate::vdj::plan(&index, &abs_string(&root, ""), &disk, |p| Path::new(p).exists()), PathBuf::from(db)))
+}
+
+async fn api_vdj_repair_plan(State(s): State<Arc<Shared>>) -> Res {
+    let (plan, db) = tokio::task::spawn_blocking(move || compute_plan(&s))
+        .await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    let (repairs, skipped) = (plan.repairs.len(), plan.skipped.len());
+    Ok(Json(json!({
+        "database": db.to_string_lossy(), "total_under_root": plan.total_under_root,
+        "repair_count": repairs, "skipped_count": skipped,
+        "repairs": plan.repairs.into_iter().take(1000).collect::<Vec<_>>(),
+        "skipped": plan.skipped.into_iter().take(1000).collect::<Vec<_>>(),
+        "vdj_running": crate::vdj::is_running(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct ApplyReq { confirm: bool }
+
+/// Rewrites the VirtualDJ database. The plan is recomputed here rather than trusted from the page.
+async fn api_vdj_repair_apply(State(s): State<Arc<Shared>>, Json(req): Json<ApplyReq>) -> Res {
+    if !req.confirm {
+        return Err(bad("Confirmation required"));
+    }
+    match crate::vdj::is_running() {
+        Some(false) => {}
+        Some(true) => return Err(err(StatusCode::CONFLICT, "VirtualDJ is running. Close it first: it rewrites database.xml when it exits and would undo (or clash with) this repair.")),
+        None => return Err(err(StatusCode::CONFLICT, "Couldn't tell whether VirtualDJ is running, so nothing was changed. Close VirtualDJ and try again.")),
+    }
     let s2 = s.clone();
-    tokio::task::spawn_blocking(move || {
-        let (Some(index), error, _) = vdj_for(&s2) else {
-            return Err(bad(vdj_for(&s2).1.unwrap_or_else(|| "VirtualDJ database not found".into())));
-        };
-        let _ = error;
-        let mut on_disk: HashMap<String, String> = HashMap::new();
-        let mut stack = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
-            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if let Some(n) = p.file_name().and_then(|n| n.to_str()) {
-                    on_disk.entry(n.to_lowercase()).or_insert_with(|| p.to_string_lossy().into_owned());
-                }
-            }
+    let (applied, backup) = tokio::task::spawn_blocking(move || {
+        let (plan, db) = compute_plan(&s2)?;
+        if plan.repairs.is_empty() {
+            return Err(bad("Nothing to repair"));
         }
-        let prefix = {
-            let mut p = abs_string(&root, "").to_lowercase();
-            if !p.ends_with('\\') { p.push('\\'); }
-            p
-        };
-        let (mut total, mut stale) = (0, Vec::new());
-        for (key, song) in &index.songs {
-            if !key.starts_with(&prefix) { continue; }
-            total += 1;
-            if !Path::new(&song.path).exists() {
-                let name = song.path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
-                stale.push(json!({ "vdj_path": song.path, "found_at": on_disk.get(&name), "cues": song.cues, "analysed": song.analysed }));
-            }
-        }
-        stale.sort_by(|a, b| a["vdj_path"].as_str().cmp(&b["vdj_path"].as_str()));
-        let count = stale.len();
-        stale.truncate(500);
-        Ok(Json(json!({ "total_under_root": total, "stale_count": count, "stale": stale })))
-    }).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        let backup = crate::vdj::apply_repairs(&db, &plan.repairs).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok((plan.repairs.len(), backup))
+    }).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    log::info!("VirtualDJ database repaired: {} path(s); backup at {}", applied, backup.display());
+    Ok(Json(json!({ "ok": true, "repaired": applied, "backup": backup.to_string_lossy() })))
 }

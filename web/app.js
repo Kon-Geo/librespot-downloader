@@ -327,17 +327,39 @@ async function loadVdj() {
     $('#vdjInfo').innerHTML = v.available ? `Reading <code>${esc(v.path)}</code> — <b>${v.songs}</b> songs.` : `<span class="text-danger">${esc(v.error || 'Not available')}</span>`;
   });
 }
-async function vdjStale() {
+const shortPath = (p) => esc(p.length > 90 ? '…' + p.slice(-88) : p);
+async function vdjPlan() {
   $('#vdjStale').innerHTML = '<div class="spinner-border spinner-border-sm"></div> Scanning…';
   let failed = true;
   await run(async () => {
-    const d = await api('/api/vdj/stale');
+    const d = await api('/api/vdj/repair');
     failed = false;
-    $('#vdjStale').innerHTML = `<p>${d.total_under_root} VirtualDJ entries are inside the library; <b>${d.stale_count}</b> point at a file that no longer exists${d.stale_count > d.stale.length ? ` (showing ${d.stale.length})` : ''}.</p>
-      ${d.stale.length ? `<div class="table-responsive"><table class="table table-sm"><thead><tr><th>VirtualDJ path</th><th>Same file name now at</th><th class="num">Cues</th></tr></thead><tbody>
-      ${d.stale.map((s) => `<tr><td class="small">${esc(s.vdj_path)}</td><td class="small">${s.found_at ? esc(s.found_at) : '<span class="text-body-secondary">not found</span>'}</td><td class="num">${s.cues || ''}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+    vdjState = d;
+    const running = d.vdj_running !== false;
+    const warn = d.vdj_running === true ? 'VirtualDJ is running. Close it before repairing.' : d.vdj_running === null ? "Couldn't tell whether VirtualDJ is running. Close it before repairing." : '';
+    $('#vdjStale').innerHTML = `<p>${d.total_under_root} VirtualDJ entries are inside the library; <b>${d.repair_count + d.skipped_count}</b> point at a file that no longer exists.</p>
+      ${d.repair_count ? `<div class="d-flex align-items-center gap-3 mb-2"><h6 class="mb-0">${d.repair_count} can be re-pointed</h6>
+        <button class="btn btn-sm btn-warning" data-act="vdjApply" ${running ? 'disabled' : ''}>Repair ${d.repair_count} entr${d.repair_count === 1 ? 'y' : 'ies'}</button>
+        ${warn ? `<span class="text-warning small">${warn}</span>` : ''}</div>
+        <div class="table-responsive mb-3"><table class="table table-sm"><thead><tr><th>VirtualDJ has</th><th>Now at</th><th>Matched by</th><th class="num">Cues</th></tr></thead><tbody>
+        ${d.repairs.map((r) => `<tr><td class="small">${shortPath(r.from)}</td><td class="small">${shortPath(r.to)}</td><td class="small">${esc(r.how)}</td><td class="num">${r.cues || ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      ${d.skipped_count ? `<h6>${d.skipped_count} can't be repaired automatically</h6><div class="table-responsive"><table class="table table-sm"><thead><tr><th>VirtualDJ has</th><th>Why</th><th class="num">Cues</th></tr></thead><tbody>
+        ${d.skipped.map((r) => `<tr><td class="small">${shortPath(r.path)}</td><td class="small text-body-secondary">${esc(r.reason)}</td><td class="num">${r.cues || ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      ${!d.repair_count && !d.skipped_count ? '<p class="text-success">Every VirtualDJ entry in the library points at an existing file.</p>' : ''}`;
   });
   if (failed) $('#vdjStale').innerHTML = '';
+}
+let vdjState = null;
+async function vdjApply() {
+  const n = vdjState?.repair_count || 0;
+  const ok = await ask({ title: 'Repair VirtualDJ database?', ok: `Repair ${n} entries`, danger: true,
+    text: `<p>This rewrites the file paths of <b>${n}</b> entr${n === 1 ? 'y' : 'ies'} in <code>${esc(vdjState.database)}</code>. Nothing else in the file changes.</p><p class="mb-0">A timestamped backup is saved next to it first, and the result is checked before it replaces the original. VirtualDJ must stay closed until this is done.</p>` });
+  if (!ok) return;
+  await run(async () => {
+    const r = await api('/api/vdj/repair/apply', 'POST', { confirm: true });
+    toast(`Repaired ${r.repaired} entries. Backup: ${r.backup}`, 'success');
+    await vdjPlan();
+  });
 }
 
 // ---------- log ----------
@@ -425,7 +447,8 @@ const actions = {
   },
   runTracked: () => queueTracked(null),
   runTrackedSel: () => trk.sel.size ? queueTracked([...trk.sel]) : toast('Select tracked artists first', 'warning'),
-  vdjStale,
+  vdjPlan,
+  vdjApply,
 };
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
