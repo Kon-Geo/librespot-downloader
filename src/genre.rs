@@ -153,7 +153,7 @@ pub fn generic_artist_folders(ctx: &DLContext) -> Vec<PathBuf> {
 }
 
 /// Album artist (id, name) of a downloaded track, looked up on Spotify.
-async fn artist_of_track(ctx: &DLContext, track_id: &str) -> Result<(String, String), librespot::core::Error> {
+pub(crate) async fn artist_of_track(ctx: &DLContext, track_id: &str) -> Result<(String, String), librespot::core::Error> {
     let track = Track::get_by_id(ctx, SpotifyId::from_base62(track_id)?).await?;
     let artist = track.album.artists.0.first()
         .ok_or_else(|| librespot::core::Error::not_found("track has no album artist"))?;

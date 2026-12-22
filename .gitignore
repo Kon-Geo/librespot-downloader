@@ -3,3 +3,4 @@ target
 .cache
 downloads
 config.json
+config.json.bak

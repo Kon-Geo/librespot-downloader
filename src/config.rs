@@ -4,7 +4,7 @@ use librespot::metadata::audio::AudioFileFormat;
 use lofty::tag::TagType;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub root_folder: String,
     pub singles_folder: String,
@@ -14,6 +14,12 @@ pub struct Config {
     /// Artist id -> display name, written when a genre is assigned so the file stays readable.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub artist_names: BTreeMap<String, String>,
+    /// Artists whose libraries "download tracked" keeps up to date (id -> name; name may be empty until identified).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tracked_artists: BTreeMap<String, String>,
+    /// Path to VirtualDJ's database.xml. Autodetected under Documents\VirtualDJ when unset. Only ever read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vdj_database: Option<String>,
 }
 
 impl Default for Config {
@@ -25,6 +31,8 @@ impl Default for Config {
             artist_genres: BTreeMap::new(),
             exclude: BTreeMap::new(),
             artist_names: BTreeMap::new(),
+            tracked_artists: BTreeMap::new(),
+            vdj_database: None,
         }
     }
 }
@@ -235,6 +243,15 @@ mod tests {
         assert_eq!(fs::read_to_string(&bak).unwrap(), "original");
         assert_eq!(backup_config_to(&temp_file("nofile.json", None)).unwrap(), None);
         let _ = fs::remove_file(&bak);
+    }
+
+    #[test]
+    fn old_config_without_web_fields_still_loads() {
+        let path = temp_file("oldweb.json", Some(
+            r#"{"root_folder":"x","singles_folder":"S","default_genre":"G","artist_genres":{},"exclude":{}}"#,
+        ));
+        let c = load_config_from(&path).unwrap();
+        assert!(c.tracked_artists.is_empty() && c.vdj_database.is_none());
     }
 
     #[test]

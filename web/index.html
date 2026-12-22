@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Librespot Downloader</title>
+<link href="/vendor/bootstrap.min.css" rel="stylesheet">
+<style>
+  body { padding-bottom: 4rem; }
+  .table-sm td, .table-sm th { vertical-align: middle; }
+  .name-cell { max-width: 38rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .clickable { cursor: pointer; }
+  #log { height: 70vh; overflow-y: auto; font-family: ui-monospace, Consolas, monospace; font-size: .8rem; white-space: pre-wrap; background: var(--bs-tertiary-bg); padding: .5rem; border-radius: .375rem; }
+  .log-WARN { color: var(--bs-warning); } .log-ERROR { color: var(--bs-danger); } .log-DEBUG { color: var(--bs-secondary-color); }
+  .star { cursor: pointer; font-size: 1.1rem; color: var(--bs-secondary-color); background: none; border: 0; padding: 0 .25rem; }
+  .star.on { color: #ffc107; }
+  .num { font-variant-numeric: tabular-nums; text-align: right; }
+  .added-track { font-size: .9rem; }
+  #toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 2000; width: 24rem; max-width: 90vw; }
+</style>
+</head>
+<body>
+<nav class="navbar bg-body-tertiary border-bottom mb-3">
+  <div class="container-fluid">
+    <span class="navbar-brand mb-0 h1">Librespot Downloader</span>
+    <span class="d-flex align-items-center gap-2">
+      <span id="busy" class="badge text-bg-secondary">idle</span>
+      <small class="text-body-secondary" id="rootLabel"></small>
+    </span>
+  </div>
+</nav>
+
+<div class="container-fluid">
+  <ul class="nav nav-tabs mb-3" id="tabs">
+    <li class="nav-item"><button class="nav-link active" data-tab="queue">Queue <span id="queueBadge" class="badge text-bg-primary d-none"></span></button></li>
+    <li class="nav-item"><button class="nav-link" data-tab="library">Library</button></li>
+    <li class="nav-item"><button class="nav-link" data-tab="artists">Artists &amp; genres <span id="unsortedBadge" class="badge text-bg-warning d-none"></span></button></li>
+    <li class="nav-item"><button class="nav-link" data-tab="tracked">Tracked</button></li>
+    <li class="nav-item"><button class="nav-link" data-tab="vdj">VirtualDJ</button></li>
+    <li class="nav-item"><button class="nav-link" data-tab="log">Log</button></li>
+  </ul>
+
+  <!-- QUEUE -->
+  <section id="tab-queue">
+    <div class="card mb-3"><div class="card-body">
+      <label class="form-label fw-semibold" for="urls">Spotify links (track, album, artist or playlist; one or several)</label>
+      <textarea id="urls" class="form-control mb-2" rows="3" placeholder="https://open.spotify.com/album/..."></textarea>
+      <button class="btn btn-primary" data-act="queueDownload">Add to queue</button>
+    </div></div>
+    <div id="currentJob"></div>
+    <div class="d-flex justify-content-between align-items-center mb-2">
+      <h5 class="mb-0">Jobs</h5>
+      <button class="btn btn-sm btn-outline-secondary" data-act="clearJobs">Clear finished</button>
+    </div>
+    <div class="table-responsive"><table class="table table-sm table-hover">
+      <thead><tr><th>#</th><th>Job</th><th>Status</th><th class="num">Downloaded</th><th class="num">Skipped</th><th class="num">Failed</th><th>Created</th><th></th></tr></thead>
+      <tbody id="jobsBody"></tbody>
+    </table></div>
+  </section>
+
+  <!-- LIBRARY -->
+  <section id="tab-library" class="d-none">
+    <nav aria-label="breadcrumb"><ol class="breadcrumb mb-2" id="crumbs"></ol></nav>
+    <div class="d-flex flex-wrap gap-2 mb-2 align-items-center">
+      <button class="btn btn-sm btn-outline-secondary" data-act="mkdir">New folder</button>
+      <button class="btn btn-sm btn-outline-primary" data-act="moveSel" disabled id="btnMove">Move…</button>
+      <button class="btn btn-sm btn-outline-danger" data-act="deleteSel" disabled id="btnDelete">Delete</button>
+      <input id="libFilter" class="form-control form-control-sm w-auto" placeholder="Filter this folder">
+      <span class="text-body-secondary small" id="libInfo"></span>
+    </div>
+    <div class="table-responsive"><table class="table table-sm table-hover">
+      <thead><tr>
+        <th style="width:2rem"><input type="checkbox" class="form-check-input" id="libAll"></th>
+        <th>Name</th><th class="num">Size</th><th class="num">BPM</th><th>Key</th><th class="num">Length</th><th class="num">kbps</th><th class="num">Cues</th><th>VirtualDJ</th><th></th>
+      </tr></thead>
+      <tbody id="libBody"></tbody>
+    </table></div>
+  </section>
+
+  <!-- ARTISTS -->
+  <section id="tab-artists" class="d-none">
+    <div class="d-flex flex-wrap gap-2 mb-2 align-items-center">
+      <input id="artFilter" class="form-control form-control-sm w-auto" placeholder="Search artists">
+      <select id="artGenre" class="form-select form-select-sm w-auto"></select>
+      <div class="form-check ms-2"><input class="form-check-input" type="checkbox" id="artTracked"><label class="form-check-label" for="artTracked">Tracked only</label></div>
+      <button class="btn btn-sm btn-outline-secondary ms-auto" data-act="identify" title="Look up names for artists known only by id and match folders in the default genre to artists">Identify artists</button>
+    </div>
+    <div class="card mb-3"><div class="card-body py-2 d-flex flex-wrap gap-2 align-items-center">
+      <span class="small"><b id="artSel">0</b> selected</span>
+      <input id="bulkGenre" list="genreList" class="form-control form-control-sm w-auto" placeholder="Genre (pick or type a new one)">
+      <datalist id="genreList"></datalist>
+      <button class="btn btn-sm btn-primary" data-act="bulkGenre">Assign genre</button>
+      <button class="btn btn-sm btn-outline-warning" data-act="bulkTrack">Track</button>
+      <button class="btn btn-sm btn-outline-secondary" data-act="bulkUntrack">Untrack</button>
+      <span id="genreChips" class="d-flex flex-wrap gap-1"></span>
+    </div></div>
+    <div class="table-responsive"><table class="table table-sm table-hover">
+      <thead><tr><th style="width:2rem"><input type="checkbox" class="form-check-input" id="artAll"></th><th>Artist</th><th>Genre</th><th>Tracked</th><th>Folder</th></tr></thead>
+      <tbody id="artBody"></tbody>
+    </table></div>
+  </section>
+
+  <!-- TRACKED -->
+  <section id="tab-tracked" class="d-none">
+    <div class="row g-3">
+      <div class="col-lg-5">
+        <div class="card mb-3"><div class="card-body">
+          <label class="form-label fw-semibold" for="trackUrl">Track an artist</label>
+          <div class="input-group">
+            <input id="trackUrl" class="form-control" placeholder="Spotify artist link or id">
+            <button class="btn btn-outline-warning" data-act="addTracked">Track</button>
+          </div>
+          <div class="form-text">You can also star artists from the Artists tab or the Library.</div>
+        </div></div>
+        <div class="d-flex gap-2 mb-2">
+          <button class="btn btn-primary" data-act="runTracked">Download all tracked</button>
+          <button class="btn btn-outline-primary" data-act="runTrackedSel">Download selected</button>
+        </div>
+        <div class="table-responsive"><table class="table table-sm table-hover">
+          <thead><tr><th style="width:2rem"><input type="checkbox" class="form-check-input" id="trkAll"></th><th>Artist</th><th>Last run</th><th class="num">New</th><th class="num">Total</th><th></th></tr></thead>
+          <tbody id="trkBody"></tbody>
+        </table></div>
+      </div>
+      <div class="col-lg-7">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <h5 class="mb-0">What got added</h5>
+          <select id="runPick" class="form-select form-select-sm w-auto"></select>
+        </div>
+        <div id="report" class="text-body-secondary">No tracked update has run yet.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- VDJ -->
+  <section id="tab-vdj" class="d-none">
+    <div class="card mb-3"><div class="card-body">
+      <h5>VirtualDJ library</h5>
+      <p class="mb-1" id="vdjInfo"></p>
+      <p class="text-body-secondary small mb-2">The database is only ever read. Moving or deleting files here does <b>not</b> update VirtualDJ, so cue points and beatgrids of moved files stay attached to the old path until you re-point them in VirtualDJ.</p>
+      <button class="btn btn-sm btn-outline-secondary" data-act="vdjStale">Check for entries whose file is gone</button>
+    </div></div>
+    <div id="vdjStale"></div>
+  </section>
+
+  <!-- LOG -->
+  <section id="tab-log" class="d-none">
+    <div id="log"></div>
+  </section>
+</div>
+
+<!-- Job details -->
+<div class="modal fade" id="jobModal" tabindex="-1"><div class="modal-dialog modal-xl modal-dialog-scrollable"><div class="modal-content">
+  <div class="modal-header"><h5 class="modal-title" id="jobTitle"></h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body" id="jobBody"></div>
+</div></div></div>
+
+<!-- Folder picker -->
+<div class="modal fade" id="pickModal" tabindex="-1"><div class="modal-dialog modal-dialog-scrollable"><div class="modal-content">
+  <div class="modal-header"><h5 class="modal-title">Move to…</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body">
+    <nav><ol class="breadcrumb" id="pickCrumbs"></ol></nav>
+    <div class="list-group" id="pickList"></div>
+  </div>
+  <div class="modal-footer"><span class="me-auto small text-body-secondary" id="pickTarget"></span><button class="btn btn-primary" data-act="pickConfirm">Move here</button></div>
+</div></div></div>
+
+<!-- Prompt / confirm -->
+<div class="modal fade" id="askModal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+  <div class="modal-header"><h5 class="modal-title" id="askTitle"></h5></div>
+  <div class="modal-body"><div id="askText"></div><input id="askInput" class="form-control mt-2 d-none"></div>
+  <div class="modal-footer"><button class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" id="askOk">OK</button></div>
+</div></div></div>
+
+<div id="toasts"></div>
+<script src="/vendor/bootstrap.bundle.min.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

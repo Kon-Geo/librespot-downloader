@@ -84,12 +84,12 @@ pub fn first_track_id(dir: &Path) -> Option<String> {
 
 pub struct FileDB {
     pub files: FileOccurences,
-    pub tracked_artists: Vec<String>,
+    pub scanned_artists: Vec<String>,
 }
 
 impl FileDB {
     pub fn new() -> Self {
-        Self { files: FileOccurences::new(), tracked_artists: Vec::new() }
+        Self { files: FileOccurences::new(), scanned_artists: Vec::new() }
     }
 
     pub fn remove_occurrence(&mut self, name: &str, path: &Path) {
@@ -103,7 +103,7 @@ impl FileDB {
     }
 
     pub fn track_artist(&mut self, b62id: &String, folder: &Path) {
-        if self.tracked_artists.contains(&b62id) {
+        if self.scanned_artists.contains(&b62id) {
             return;
         }
         remove_stale_parts(folder);
@@ -111,7 +111,7 @@ impl FileDB {
         for (base, files) in occurrences {
             self.files.entry(base).or_default().extend(files);
         }
-        self.tracked_artists.push(b62id.clone());
+        self.scanned_artists.push(b62id.clone());
     }
 
     pub fn track_track(&mut self, file: TrackFileDescriptor) {

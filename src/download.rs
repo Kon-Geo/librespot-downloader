@@ -77,13 +77,20 @@ impl Downloadable for Album {
 impl Downloadable for AlbumGroups {
     async fn download(&self, ctx: &mut DLContext) -> Result<(), Error> {
         for uri in self.current_releases() {
+            if ctx.cancelled() {
+                break;
+            }
             match Album::get_by_uri(ctx, uri).await {
                 Ok(album) => {
                     if let Err(e) = album.download(ctx).await {
+                        ctx.stats.failed += 1;
                         error!("<{}> Album Fail \"{}\" ({:?})", uri, album.name, e);
                     }
                 }
-                Err(e) => error!("<{}> Album Fetch Fail ({:?})", uri, e),
+                Err(e) => {
+                    ctx.stats.failed += 1;
+                    error!("<{}> Album Fetch Fail ({:?})", uri, e)
+                }
             }
         };
         Ok(())
@@ -102,6 +109,11 @@ impl Downloadable for Vec<&SpotifyUri> {
     async fn download(&self, ctx: &mut DLContext) -> Result<(), Error> {
         let total = self.len();
         for (i, track_uri) in self.iter().enumerate() {
+            if ctx.cancelled() {
+                warn!("Cancelled");
+                break;
+            }
+            ctx.sync_config();
             info!("[{}/{}] {}", i + 1, total, track_uri);
             let track = match Track::get(&ctx.session, track_uri).await {
                 Ok(track) => track,
@@ -119,11 +131,14 @@ impl Downloadable for Vec<&SpotifyUri> {
             if ctx.config.exclude.contains_key(&b62id) {
                 ctx.stats.skipped += 1;
                 warn!("<{}> Track Exclude \"{}\"", b62id, track.name);
-            } else if let Err(e) = track.download(ctx).await {
-                ctx.stats.failed += 1;
-                error!("<{}> Track Fail {} ({:?})", b62id, track.name, e);
-            };
-        };
+            } else {
+                ctx.progress(&format!("[{}/{}] {}", i + 1, total, track.name));
+                if let Err(e) = track.download(ctx).await {
+                    ctx.stats.failed += 1;
+                    error!("<{}> Track Fail {} ({:?})", b62id, track.name, e);
+                }
+            }
+        }
         Ok(())
     }
 }

@@ -4,7 +4,7 @@ use librespot::core::error::ErrorKind;
 use log::{error, info, warn, debug};
 use sanitize_filename::sanitize;
 use lofty::{config::WriteOptions, picture::{Picture, PictureType}, tag::{ItemKey, ItemValue, Tag, TagExt, TagItem, TagType}};
-use crate::{config::{FORMAT_PREFERENCE, SPOTIFY_OGG_HEADER_END, format_data_rate, format_tag_type, get_extension_from_format, get_extension_rank}, ctx::DLContext};
+use crate::{state::Added, config::{FORMAT_PREFERENCE, SPOTIFY_OGG_HEADER_END, format_data_rate, format_tag_type, get_extension_from_format, get_extension_rank}, ctx::DLContext};
 
 const MAX_FILE_NAME_LEN: usize = 200;
 const MAX_ATTEMPTS: u32 = 3;
@@ -307,6 +307,14 @@ impl TrackExt {
         }
         ctx.filedb.track_track(self.file.clone());
         ctx.stats.downloaded += 1;
+        let rel = self.file.path.strip_prefix(&ctx.config.root_folder).unwrap_or(&self.file.path);
+        ctx.added.push(Added {
+            artist: self.inner.album.artists.iter().next().map(|a| a.name.clone()).unwrap_or_else(|| artists_string(&self.inner)),
+            album: self.inner.album.name.clone(),
+            title: self.inner.name.clone(),
+            path: rel.to_string_lossy().replace('\\', "/"),
+            format: self.file.extension.clone(),
+        });
         Ok(())
     }
 }
