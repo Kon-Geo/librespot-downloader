@@ -19,6 +19,8 @@ pub fn now() -> u64 {
 pub enum JobKind {
     Download { url: String },
     Tracked { ids: Vec<String>, #[serde(default)] scheduled: bool },
+    /// Compares each artist's whole discography with the disk and lists what's missing; downloads nothing.
+    Missing { ids: Vec<String> },
     Identify,
 }
 
@@ -45,6 +47,9 @@ pub struct Step {
     pub skipped: usize,
     pub failed: usize,
     pub added: Vec<Added>,
+    /// Tracks on Spotify but not on disk (missing-tracks check only).
+    #[serde(default)]
+    pub missing: Vec<Added>,
     pub note: String,
     pub error: Option<String>,
 }
@@ -355,6 +360,15 @@ mod tests {
             cfg.tracked_artists.insert("a".into(), "A".into());
         }
         Shared::ephemeral(cfg)
+    }
+
+    #[test]
+    fn jobs_saved_before_the_missing_field_still_load() {
+        let old = r#"{"label":"x","key":"k","downloaded":1,"skipped":0,"failed":0,"added":[],"note":"","error":null}"#;
+        let step: Step = serde_json::from_str(old).unwrap();
+        assert!(step.missing.is_empty());
+        let kind: JobKind = serde_json::from_str(r#"{"type":"tracked","ids":["a"]}"#).unwrap();
+        assert!(matches!(kind, JobKind::Tracked { scheduled: false, .. }));
     }
 
     #[test]

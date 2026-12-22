@@ -1,7 +1,7 @@
 //! The single download worker. It owns the `DLContext` (not `Send`-friendly, and downloads must stay
 //! sequential), pulls queued jobs and records per-step results for the web panel.
 use std::{collections::BTreeSet, path::PathBuf, sync::{Arc, atomic::Ordering}};
-use librespot::{core::SpotifyId, metadata::Artist};
+use librespot::{core::SpotifyId, metadata::{Album, Artist, Metadata, Track}};
 use log::{error, info, warn};
 use sanitize_filename::sanitize;
 use crate::{
@@ -10,7 +10,8 @@ use crate::{
     fs::{FileDB, first_track_id},
     genre::{artist_of_track, generic_artist_folders},
     library::{apply_move, genre_of, name_of},
-    state::{IndexedArtist, Job, JobKind, Shared, Status, Step},
+    metadata::TrackExt,
+    state::{Added, IndexedArtist, Job, JobKind, Shared, Status, Step},
     url::download_by_url,
 };
 
@@ -73,6 +74,7 @@ fn take_step(ctx: &mut DLContext, label: String, key: String, error: Option<Stri
         skipped: stats.skipped,
         failed: stats.failed,
         added: std::mem::take(&mut ctx.added),
+        missing: Vec::new(),
         note: String::new(),
         error,
     }
@@ -116,6 +118,21 @@ async fn run_job(ctx: &mut DLContext, shared: &Shared, job: &Job) -> (Status, Op
                 if step.downloaded == 0 && step.failed == 0 && step.error.is_none() {
                     step.note = "Already up to date".into();
                 }
+                shared.push_step(job.id, step);
+            }
+        }
+        JobKind::Missing { ids } => {
+            let total = ids.len();
+            for (i, id) in ids.iter().enumerate() {
+                if ctx.cancelled() {
+                    break;
+                }
+                let cfg = shared.cfg();
+                let index = shared.index.lock().unwrap().clone();
+                let label = name_of(&cfg, &index, id).unwrap_or_else(|| id.clone());
+                ctx.sync_config();
+                info!("Missing check [{}/{}] {}", i + 1, total, label);
+                let step = check_missing(ctx, id, &label, &format!("Artist {}/{}: {}", i + 1, total, label)).await;
                 shared.push_step(job.id, step);
             }
         }
@@ -216,5 +233,74 @@ async fn identify(ctx: &mut DLContext, shared: &Shared) -> Step {
     }
     step.failed = failed;
     step.note = format!("{} name(s) filled in, {} folder(s) identified, {} moved to their genre, {} failed", named, folders_found, moved, failed);
+    step
+}
+
+/// Lists the tracks of an artist's releases that aren't on disk, without downloading anything.
+async fn check_missing(ctx: &mut DLContext, id: &str, label: &str, progress: &str) -> Step {
+    let mut step = Step { label: label.to_string(), key: id.to_string(), ..Default::default() };
+    let artist = match SpotifyId::from_base62(id) {
+        Ok(sid) => Artist::get_by_id(ctx, sid).await,
+        Err(e) => Err(e),
+    };
+    let artist = match artist {
+        Ok(a) => a,
+        Err(e) => {
+            step.error = Some(e.to_string());
+            step.failed = 1;
+            return step;
+        }
+    };
+    let releases: Vec<_> = artist.albums.current_releases().into_iter().chain(artist.singles.current_releases()).collect();
+    let (mut total, mut have) = (0usize, 0usize);
+    for (n, uri) in releases.iter().enumerate() {
+        if ctx.cancelled() {
+            step.note = "Cancelled before the whole discography was checked".into();
+            break;
+        }
+        ctx.progress(&format!("{} · release {}/{} · {} missing so far", progress, n + 1, releases.len(), step.missing.len()));
+        let album = match Album::get_by_uri(ctx, uri).await {
+            Ok(a) => a,
+            Err(e) => {
+                warn!("<{}> Album Fetch Fail ({:?})", uri, e);
+                step.failed += 1;
+                continue;
+            }
+        };
+        if album.id.to_id().map(|a| ctx.config.exclude.contains_key(&a)).unwrap_or(false) {
+            continue;
+        }
+        for track_uri in album.tracks() {
+            let track = match Track::get(&ctx.session, track_uri).await {
+                Ok(t) => t,
+                Err(e) => {
+                    warn!("<{}> Track Fetch Fail ({:?})", track_uri, e);
+                    step.failed += 1;
+                    continue;
+                }
+            };
+            if track.id.to_id().map(|t| ctx.config.exclude.contains_key(&t)).unwrap_or(false) {
+                continue;
+            }
+            // Tracks Spotify doesn't offer in any format can't be downloaded, so they aren't "missing".
+            let Ok(ext) = TrackExt::new(ctx, track.clone()) else { continue };
+            total += 1;
+            if ext.is_missing(ctx) {
+                step.missing.push(Added {
+                    artist: track.album.artists.iter().next().map(|a| a.name.clone()).unwrap_or_default(),
+                    album: track.album.name.clone(),
+                    title: track.name.clone(),
+                    path: String::new(),
+                    format: ext.file.extension.clone(),
+                });
+            } else {
+                have += 1;
+            }
+        }
+    }
+    step.skipped = have;
+    if step.note.is_empty() {
+        step.note = format!("{} of {} tracks on disk, {} missing", have, total, step.missing.len());
+    }
     step
 }

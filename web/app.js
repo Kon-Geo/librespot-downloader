@@ -102,25 +102,33 @@ function renderQueue(running) {
       <td class="small">${fmtDate(j.created)}</td>
       <td class="text-end text-nowrap">
         ${j.status === 'queued' ? `<button class="btn btn-sm btn-outline-warning" data-act="cancelJob" data-id="${j.id}">Cancel</button>` : ''}
-        ${j.steps ? `<button class="btn btn-sm btn-outline-secondary" data-act="jobDetails" data-id="${j.id}">Details${j.added ? ' (' + j.added + ' new)' : ''}</button>` : ''}
+        ${j.steps ? `<button class="btn btn-sm btn-outline-secondary" data-act="jobDetails" data-id="${j.id}">Details${j.added ? ' (' + j.added + ' new)' : ''}${j.missing ? ' (' + j.missing + ' missing)' : ''}</button>` : ''}
       </td></tr>`).join('') || '<tr><td colspan="8" class="text-body-secondary">No jobs yet.</td></tr>';
 }
 
-// "what got added" for a job's steps: artist -> album -> tracks
+// "what got added" (or, for a missing-tracks check, what's missing) for a job's steps: artist -> album -> tracks
+function groupByAlbum(list) {
+  const by = {};
+  list.forEach((a) => { (by[a.artist + ' — ' + a.album] ||= []).push(a); });
+  return by;
+}
 function renderAdded(steps) {
   if (!steps.length) return '<p class="text-body-secondary">Nothing recorded yet.</p>';
   return steps.map((st) => {
-    const byAlbum = {};
-    st.added.forEach((a) => { (byAlbum[a.artist + ' — ' + a.album] ||= []).push(a); });
+    const miss = st.missing || [];
+    const isCheck = (st.note || '').includes('on disk');
     const head = `<div class="d-flex flex-wrap gap-2 align-items-baseline"><h6 class="mb-1">${esc(st.label)}</h6>
-      <span class="badge text-bg-${st.added.length ? 'success' : 'secondary'}">${st.added.length} new</span>
-      ${st.skipped ? `<span class="badge text-bg-secondary">${st.skipped} already had</span>` : ''}
-      ${st.failed ? `<span class="badge text-bg-danger">${st.failed} failed</span>` : ''}</div>`;
+      ${isCheck ? `<span class="badge text-bg-${miss.length ? 'warning' : 'success'}">${miss.length} missing</span><span class="badge text-bg-secondary">${st.skipped} on disk</span>`
+        : `<span class="badge text-bg-${st.added.length ? 'success' : 'secondary'}">${st.added.length} new</span>${st.skipped ? `<span class="badge text-bg-secondary">${st.skipped} already had</span>` : ''}`}
+      ${st.failed ? `<span class="badge text-bg-danger">${st.failed} failed</span>` : ''}
+      ${miss.length && st.key.length === 22 ? `<button class="btn btn-sm btn-outline-primary py-0" data-act="queueArtist" data-id="${esc(st.key)}">Download this artist</button>` : ''}</div>`;
     const err = st.error ? `<div class="text-danger small">${esc(st.error)}</div>` : '';
     const note = st.note ? `<div class="text-body-secondary small">${esc(st.note)}</div>` : '';
-    const albums = Object.entries(byAlbum).map(([album, tracks]) => `<div class="ms-3 mb-1"><div class="small fw-semibold">${esc(album)}</div>
+    const albums = Object.entries(groupByAlbum(st.added)).map(([album, tracks]) => `<div class="ms-3 mb-1"><div class="small fw-semibold">${esc(album)}</div>
       ${tracks.map((t) => `<div class="added-track ms-3"><a href="#" data-act="openPath" data-path="${esc(t.path)}">${esc(t.title)}</a> <span class="badge text-bg-dark">${esc(t.format)}</span></div>`).join('')}</div>`).join('');
-    return `<div class="mb-3">${head}${err}${note}${albums}</div>`;
+    const missing = Object.entries(groupByAlbum(miss)).map(([album, tracks]) => `<div class="ms-3 mb-1"><div class="small fw-semibold">${esc(album)}</div>
+      ${tracks.map((t) => `<div class="added-track ms-3 text-warning-emphasis">${esc(t.title)}</div>`).join('')}</div>`).join('');
+    return `<div class="mb-3">${head}${err}${note}${albums}${missing}</div>`;
   }).join('<hr class="my-2">');
 }
 
@@ -285,9 +293,9 @@ async function loadTracked() {
       <td class="small">${r.last_run ? fmtDate(r.last_run) : '<span class="text-body-secondary">never</span>'}${r.last_error ? ' <span class="badge text-bg-danger">error</span>' : ''}</td>
       <td class="num">${r.last_added ?? ''}</td><td class="num">${r.total_added}</td>
       <td><button class="star on" title="Stop tracking" data-act="toggleTrack" data-id="${esc(r.id)}" data-on="1">★</button></td></tr>`).join('') || '<tr><td colspan="6" class="text-body-secondary">No tracked artists yet.</td></tr>';
-    const jobs = state.jobs.filter((j) => j.kind.type === 'tracked');
+    const jobs = state.jobs.filter((j) => ['tracked', 'missing'].includes(j.kind.type));
     const pickEl = $('#runPick'), keep = pickEl.value;
-    pickEl.innerHTML = jobs.map((j) => `<option value="${j.id}">#${j.id} · ${fmtDate(j.created)} · ${j.status}${j.added ? ` · ${j.added} new` : ''}</option>`).join('');
+    pickEl.innerHTML = jobs.map((j) => `<option value="${j.id}">#${j.id} · ${j.kind.type === 'missing' ? 'check' : 'update'} · ${fmtDate(j.created)} · ${j.status}${j.added ? ` · ${j.added} new` : ''}${j.missing ? ` · ${j.missing} missing` : ''}</option>`).join('');
     if (keep && jobs.some((j) => String(j.id) === keep)) pickEl.value = keep;
     if (pickEl.value) await showReport(pickEl.value);
   });
@@ -296,9 +304,12 @@ async function showReport(id) {
   const j = await api('/api/jobs/' + id);
   trk.shownJob = j.id;
   const total = j.steps.reduce((n, s) => n + s.added.length, 0);
+  const missingTotal = j.steps.reduce((n, s) => n + (s.missing || []).length, 0);
+  const isCheck = j.kind.type === 'missing';
   const running = j.status === 'running' || j.status === 'queued';
   $('#report').innerHTML = `<div class="mb-2 text-body">${running ? `<span class="spinner-border spinner-border-sm"></span> ${esc(j.progress || j.status)}` : `<span class="badge text-bg-${statusBadge[j.status]}">${j.status}</span>`}
-    <b class="ms-2">${total}</b> new track${total === 1 ? '' : 's'} across ${j.steps.filter((s) => s.added.length).length} of ${j.steps.length} artists checked</div>${renderAdded([...j.steps].sort((a, b) => b.added.length - a.added.length))}`;
+    ${isCheck ? `<b class="ms-2">${missingTotal}</b> track${missingTotal === 1 ? '' : 's'} missing across ${j.steps.filter((s) => (s.missing || []).length).length} of ${j.steps.length} artists checked`
+      : `<b class="ms-2">${total}</b> new track${total === 1 ? '' : 's'} across ${j.steps.filter((s) => s.added.length).length} of ${j.steps.length} artists checked`}</div>${renderAdded([...j.steps].sort((a, b) => (b.added.length + (b.missing || []).length) - (a.added.length + (a.missing || []).length)))}`;
 }
 function refreshReportIfRunning() {
   const j = state.jobs.find((x) => x.id === trk.shownJob);
@@ -308,10 +319,10 @@ $('#schedule').addEventListener('change', (e) => run(async () => { await api('/a
 $('#runPick').addEventListener('change', (e) => run(() => showReport(e.target.value)));
 $('#trkAll').addEventListener('change', (e) => { trk.sel = e.target.checked ? new Set(trk.rows.map((r) => r.id)) : new Set(); $$('.trk-sel').forEach((c) => { c.checked = e.target.checked; }); });
 $('#trkBody').addEventListener('change', (e) => { if (e.target.classList.contains('trk-sel')) e.target.checked ? trk.sel.add(e.target.dataset.id) : trk.sel.delete(e.target.dataset.id); });
-async function queueTracked(ids) {
+async function queueTracked(ids, kind = 'tracked') {
   await run(async () => {
-    const r = await api('/api/queue/tracked', 'POST', { ids });
-    toast('Tracked update queued');
+    const r = await api('/api/queue/' + kind, 'POST', { ids });
+    toast(kind === 'missing' ? 'Missing-tracks check queued' : 'Tracked update queued');
     await pollState();
     await loadTracked();
     $('#runPick').value = r.queued[0];
@@ -446,6 +457,8 @@ const actions = {
     await run(async () => { await api('/api/tracked', 'POST', { add: [v] }); $('#trackUrl').value = ''; toast('Now tracking'); loadTracked(); });
   },
   runTracked: () => queueTracked(null),
+  checkMissing: () => queueTracked(trk.sel.size ? [...trk.sel] : null, 'missing'),
+  queueArtist: (el) => run(async () => { await api('/api/queue/download', 'POST', { urls: 'spotify:artist:' + el.dataset.id }); toast('Artist download queued (existing tracks are skipped)'); pollState(); }),
   runTrackedSel: () => trk.sel.size ? queueTracked([...trk.sel]) : toast('Select tracked artists first', 'warning'),
   vdjPlan,
   vdjApply,

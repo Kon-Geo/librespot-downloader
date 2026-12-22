@@ -52,6 +52,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/queue/download", post(api_queue_download))
         .route("/api/queue/tracked", post(api_queue_tracked))
         .route("/api/queue/identify", post(api_queue_identify))
+        .route("/api/queue/missing", post(api_queue_missing))
         .route("/api/artists", get(api_artists))
         .route("/api/genre", post(api_genre))
         .route("/api/tracked", get(api_tracked).post(api_tracked_set))
@@ -125,8 +126,9 @@ mod tests {
 // ---------- status, queue ----------
 
 fn job_summary(j: &crate::state::Job) -> Value {
-    let (mut d, mut s, mut f, mut a) = (0, 0, 0, 0);
+    let (mut d, mut s, mut f, mut a, mut m) = (0, 0, 0, 0, 0);
     for st in &j.steps {
+        m += st.missing.len();
         d += st.downloaded;
         s += st.skipped;
         f += st.failed;
@@ -135,7 +137,7 @@ fn job_summary(j: &crate::state::Job) -> Value {
     json!({
         "id": j.id, "kind": j.kind, "label": j.label, "status": j.status, "created": j.created,
         "started": j.started, "finished": j.finished, "progress": j.progress, "error": j.error,
-        "downloaded": d, "skipped": s, "failed": f, "added": a, "steps": j.steps.len(),
+        "downloaded": d, "skipped": s, "failed": f, "added": a, "missing": m, "steps": j.steps.len(),
     })
 }
 
@@ -212,6 +214,20 @@ async fn api_queue_tracked(State(s): State<Arc<Shared>>, Json(req): Json<Tracked
     }
     let label = format!("Update {} tracked artist{}", ids.len(), if ids.len() == 1 { "" } else { "s" });
     let id = s.add_job(JobKind::Tracked { ids, scheduled: false }, label);
+    Ok(Json(json!({ "queued": [id] })))
+}
+
+async fn api_queue_missing(State(s): State<Arc<Shared>>, Json(req): Json<TrackedRunReq>) -> Res {
+    let cfg = s.cfg();
+    let ids: Vec<String> = match req.ids {
+        Some(ids) => ids.into_iter().filter(|id| cfg.tracked_artists.contains_key(id)).collect(),
+        None => cfg.tracked_artists.keys().cloned().collect(),
+    };
+    if ids.is_empty() {
+        return Err(bad("No tracked artists to check"));
+    }
+    let label = format!("Check {} tracked artist{} for missing tracks", ids.len(), if ids.len() == 1 { "" } else { "s" });
+    let id = s.add_job(JobKind::Missing { ids }, label);
     Ok(Json(json!({ "queued": [id] })))
 }
 

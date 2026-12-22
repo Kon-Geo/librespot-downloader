@@ -217,6 +217,15 @@ impl TrackExt {
         Ok(())
     }
 
+    /// True if no file with this track's name exists in its artist folder yet (what a download would add).
+    /// Read-only apart from scanning the folder into `ctx.filedb`.
+    pub fn is_missing(&self, ctx: &mut DLContext) -> bool {
+        if let Some(artist_dir) = self.file.path.parent().and_then(|album| album.parent()) {
+            ctx.filedb.track_artist(&artist_dir.to_string_lossy().into_owned(), artist_dir);
+        }
+        !ctx.filedb.files.contains_key(&self.file.base)
+    }
+
     pub async fn deduplication_check(&self, ctx: &mut DLContext) -> bool {
         if let Some(inner) = self.inner.artists.get(0) {
             if let Ok(artist) = ArtistExt::new(ctx, inner.clone()) {

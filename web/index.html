@@ -124,6 +124,7 @@
         <div class="d-flex gap-2 mb-2">
           <button class="btn btn-primary" data-act="runTracked">Download all tracked</button>
           <button class="btn btn-outline-primary" data-act="runTrackedSel">Download selected</button>
+          <button class="btn btn-outline-secondary" data-act="checkMissing" title="Compare the full Spotify discography with your disk without downloading (uses the selected artists, or all if none are selected)">Check for missing</button>
         </div>
         <div class="table-responsive"><table class="table table-sm table-hover">
           <thead><tr><th style="width:2rem"><input type="checkbox" class="form-check-input" id="trkAll"></th><th>Artist</th><th>Last run</th><th class="num">New</th><th class="num">Total</th><th></th></tr></thead>
@@ -132,7 +133,7 @@
       </div>
       <div class="col-lg-7">
         <div class="d-flex justify-content-between align-items-center mb-2">
-          <h5 class="mb-0">What got added</h5>
+          <h5 class="mb-0">Run report</h5>
           <select id="runPick" class="form-select form-select-sm w-auto"></select>
         </div>
         <div id="report" class="text-body-secondary">No tracked update has run yet.</div>
