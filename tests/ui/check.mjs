@@ -119,6 +119,10 @@ try {
   await waitToast(/Tracked update queued/);
   await page.waitForFunction(() => document.querySelector('#runPick').options.length > 0);
   check('tracked: "Download all tracked" queues a job and shows its report area', (await text('#report')).length > 0);
+  await page.select('#schedule', '12');
+  await waitToast(/Auto-update saved/);
+  await page.waitForFunction(() => document.querySelector('#nextRun').textContent.startsWith('next:') || document.querySelector('#nextRun').textContent.includes('queued'), { timeout: 5000 });
+  check('tracked: auto-update schedule is saved to config.json', JSON.parse(fs.readFileSync(path.join(work, 'config.json'), 'utf8')).tracked_schedule_hours === 12);
   await shot('4-tracked');
 
   // --- Library file management

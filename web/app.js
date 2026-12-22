@@ -52,7 +52,7 @@ function showTab(name) {
   tab = name;
   $$('#tabs .nav-link').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   $$('section[id^=tab-]').forEach((s) => s.classList.toggle('d-none', s.id !== 'tab-' + name));
-  ({ library: loadLibrary, artists: loadArtists, tracked: loadTracked, vdj: loadVdj, log: pollLog, queue: () => {} }[name])();
+  ({ library: loadLibrary, artists: loadArtists, tracked: async () => { await loadTracked(); await run(() => api('/api/seen', 'POST', {})); state.new_count = 0; renderNewBadge(); }, vdj: loadVdj, log: pollLog, queue: () => {} }[name])();
 }
 $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
 
@@ -74,11 +74,18 @@ async function pollState() {
   qb.classList.toggle('d-none', !(running || queued));
   qb.textContent = (running ? 1 : 0) + queued;
   renderQueue(running);
+  renderNewBadge();
   if (prevBusy && !state.busy) { // a job just finished: refresh whatever is on screen
     ({ library: loadLibrary, artists: loadArtists, tracked: loadTracked }[tab] || (() => {}))();
   }
   prevBusy = state.busy;
   if (tab === 'tracked') refreshReportIfRunning();
+}
+
+function renderNewBadge() {
+  const nb = $('#newBadge'), n = tab === 'tracked' ? 0 : (state.new_count || 0);
+  nb.classList.toggle('d-none', !n);
+  nb.textContent = n + ' new';
 }
 
 function renderQueue(running) {
@@ -268,6 +275,10 @@ async function loadTracked() {
   await run(async () => {
     const d = await api('/api/tracked');
     trk.rows = d.tracked;
+    const sch = $('#schedule'), want = d.schedule_hours ? String(d.schedule_hours) : '';
+    if (![...sch.options].some((o) => o.value === want)) sch.add(new Option(`Every ${want} hours`, want));
+    sch.value = want;
+    $('#nextRun').textContent = d.schedule_hours ? (d.next_run ? 'next: ' + fmtDate(d.next_run) : (d.tracked.length ? 'update in progress / queued' : 'no tracked artists')) : '';
     $('#trkBody').innerHTML = d.tracked.map((r) => `<tr>
       <td><input type="checkbox" class="form-check-input trk-sel" data-id="${esc(r.id)}" ${trk.sel.has(r.id) ? 'checked' : ''}></td>
       <td>${r.name ? esc(r.name) : `<span class="text-body-secondary">${esc(r.id)}</span>`}<div class="small text-body-secondary">${esc(r.genre)}</div></td>
@@ -293,6 +304,7 @@ function refreshReportIfRunning() {
   const j = state.jobs.find((x) => x.id === trk.shownJob);
   if (j && (j.status === 'running' || j.status === 'queued')) run(() => showReport(j.id));
 }
+$('#schedule').addEventListener('change', (e) => run(async () => { await api('/api/schedule', 'POST', { hours: e.target.value ? Number(e.target.value) : null }); toast(e.target.value ? 'Auto-update saved' : 'Auto-update off'); loadTracked(); }));
 $('#runPick').addEventListener('change', (e) => run(() => showReport(e.target.value)));
 $('#trkAll').addEventListener('change', (e) => { trk.sel = e.target.checked ? new Set(trk.rows.map((r) => r.id)) : new Set(); $$('.trk-sel').forEach((c) => { c.checked = e.target.checked; }); });
 $('#trkBody').addEventListener('change', (e) => { if (e.target.classList.contains('trk-sel')) e.target.checked ? trk.sel.add(e.target.dataset.id) : trk.sel.delete(e.target.dataset.id); });

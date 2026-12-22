@@ -17,8 +17,16 @@ use crate::{
 pub async fn run(ctx: &mut DLContext, shared: Arc<Shared>) {
     loop {
         drain_pending_moves(&shared);
+        if let Some(id) = shared.enqueue_scheduled_if_due() {
+            info!("Scheduled tracked update queued as job #{}", id);
+        }
         let Some(job) = shared.start_next() else {
-            shared.notify.notified().await;
+            // Sleep until woken by a new job or until the next scheduled update is due.
+            let wait = shared.secs_until_due().unwrap_or(3600).clamp(1, 3600);
+            tokio::select! {
+                _ = shared.notify.notified() => {}
+                _ = tokio::time::sleep(std::time::Duration::from_secs(wait)) => {}
+            }
             continue;
         };
         info!("Job #{} start: {}", job.id, job.label);
@@ -83,7 +91,7 @@ async fn run_job(ctx: &mut DLContext, shared: &Shared, job: &Job) -> (Status, Op
             error = err.clone();
             shared.push_step(job.id, take_step(ctx, url.clone(), url.clone(), err));
         }
-        JobKind::Tracked { ids } => {
+        JobKind::Tracked { ids, .. } => {
             let total = ids.len();
             for (i, id) in ids.iter().enumerate() {
                 if ctx.cancelled() {

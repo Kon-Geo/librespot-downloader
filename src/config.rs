@@ -20,6 +20,9 @@ pub struct Config {
     /// Path to VirtualDJ's database.xml. Autodetected under Documents\VirtualDJ when unset. Only ever read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vdj_database: Option<String>,
+    /// While the web panel is running, update all tracked artists this often (hours). Unset = off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracked_schedule_hours: Option<u32>,
 }
 
 impl Default for Config {
@@ -33,6 +36,7 @@ impl Default for Config {
             artist_names: BTreeMap::new(),
             tracked_artists: BTreeMap::new(),
             vdj_database: None,
+            tracked_schedule_hours: None,
         }
     }
 }

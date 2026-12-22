@@ -55,6 +55,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/artists", get(api_artists))
         .route("/api/genre", post(api_genre))
         .route("/api/tracked", get(api_tracked).post(api_tracked_set))
+        .route("/api/seen", post(api_seen))
+        .route("/api/schedule", post(api_schedule))
         .route("/api/fs", get(api_fs))
         .route("/api/fs/mkdir", post(api_mkdir))
         .route("/api/fs/rename", post(api_rename))
@@ -146,6 +148,7 @@ async fn api_state(State(s): State<Arc<Shared>>) -> Json<Value> {
         "default_genre": cfg.default_genre,
         "tracked": cfg.tracked_artists.len(),
         "pending_moves": s.pending_moves.lock().unwrap().len(),
+        "new_count": s.new_count(),
     }))
 }
 
@@ -207,7 +210,7 @@ async fn api_queue_tracked(State(s): State<Arc<Shared>>, Json(req): Json<Tracked
         return Err(bad("No tracked artists to update"));
     }
     let label = format!("Update {} tracked artist{}", ids.len(), if ids.len() == 1 { "" } else { "s" });
-    let id = s.add_job(JobKind::Tracked { ids }, label);
+    let id = s.add_job(JobKind::Tracked { ids, scheduled: false }, label);
     Ok(Json(json!({ "queued": [id] })))
 }
 
@@ -304,7 +307,27 @@ async fn api_tracked(State(s): State<Arc<Shared>>) -> Json<Value> {
         })
     }).collect();
     let last_job = jobs.list.iter().rev().find(|j| matches!(j.kind, JobKind::Tracked { .. }) && j.status != Status::Queued).map(|j| j.id);
-    Json(json!({ "tracked": rows, "last_job": last_job }))
+    drop(jobs);
+    let next_run = s.secs_until_due().map(|w| crate::state::now() + w);
+    Json(json!({ "tracked": rows, "last_job": last_job, "schedule_hours": cfg.tracked_schedule_hours, "next_run": next_run }))
+}
+
+async fn api_seen(State(s): State<Arc<Shared>>) -> Json<Value> {
+    s.mark_seen();
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct ScheduleReq { hours: Option<u32> }
+
+async fn api_schedule(State(s): State<Arc<Shared>>, Json(req): Json<ScheduleReq>) -> Res {
+    let hours = req.hours.filter(|h| *h > 0);
+    if hours.map(|h| h > 24 * 90).unwrap_or(false) {
+        return Err(bad("Schedule must be 90 days or less"));
+    }
+    s.update_config(|c| c.tracked_schedule_hours = hours).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    s.notify.notify_one(); // let the worker recompute when it next wakes
+    Ok(Json(json!({ "ok": true, "hours": hours })))
 }
 
 // ---------- explorer ----------

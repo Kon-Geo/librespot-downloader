@@ -6,6 +6,7 @@ use crate::{config::{Config, backup_config, save_config}, vdj::VdjCache};
 
 pub const JOBS_FILE: &str = ".cache/jobs.json";
 pub const INDEX_FILE: &str = ".cache/artist_index.json";
+pub const SEEN_FILE: &str = ".cache/seen.json";
 const MAX_LOG: usize = 1000;
 const MAX_FINISHED_JOBS: usize = 200;
 
@@ -17,7 +18,7 @@ pub fn now() -> u64 {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum JobKind {
     Download { url: String },
-    Tracked { ids: Vec<String> },
+    Tracked { ids: Vec<String>, #[serde(default)] scheduled: bool },
     Identify,
 }
 
@@ -105,6 +106,10 @@ pub struct Shared {
     pub config_backed_up: AtomicBool,
     /// False in tests so they never write into the working directory.
     persist: bool,
+    /// When the server started; schedules count from here if no update has run yet.
+    pub started: u64,
+    /// Tracks added by jobs that finished before this time have been "seen" in the Tracked tab.
+    pub seen: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
@@ -142,12 +147,61 @@ impl Shared {
             pending_moves: Mutex::new(Vec::new()),
             config_backed_up: AtomicBool::new(false),
             persist: load,
+            started: now(),
+            seen: std::sync::atomic::AtomicU64::new(
+                fs::read_to_string(SEEN_FILE).ok().filter(|_| load).and_then(|s| s.trim().parse().ok()).unwrap_or_else(now),
+            ),
         }
     }
 
     /// A `Shared` that never reads or writes `.cache/` (for tests).
     pub fn ephemeral(config: Config) -> Self {
         Self::new_empty(config)
+    }
+
+    /// Tracks added by finished jobs since the Tracked tab was last opened.
+    pub fn new_count(&self) -> usize {
+        let seen = self.seen.load(Ordering::SeqCst);
+        self.jobs.lock().unwrap().list.iter()
+            .filter(|j| j.finished.map(|f| f > seen).unwrap_or(false))
+            .map(|j| j.steps.iter().map(|s| s.added.len()).sum::<usize>())
+            .sum()
+    }
+
+    pub fn mark_seen(&self) {
+        let t = now();
+        self.seen.store(t, Ordering::SeqCst);
+        if self.persist {
+            let _ = fs::create_dir_all(".cache");
+            let _ = fs::write(SEEN_FILE, t.to_string());
+        }
+    }
+
+    /// Seconds until the next scheduled tracked update is due (0 = due now). `None` when scheduling is off,
+    /// nothing is tracked, or an update is already queued or running.
+    pub fn secs_until_due(&self) -> Option<u64> {
+        let cfg = self.config.lock().unwrap();
+        let hours = cfg.tracked_schedule_hours.filter(|h| *h > 0)?;
+        if cfg.tracked_artists.is_empty() {
+            return None;
+        }
+        let jobs = self.jobs.lock().unwrap();
+        let tracked = |j: &&Job| matches!(j.kind, JobKind::Tracked { .. });
+        if jobs.list.iter().filter(tracked).any(|j| matches!(j.status, Status::Queued | Status::Running)) {
+            return None;
+        }
+        let last = jobs.list.iter().filter(tracked).filter(|j| j.status != Status::Cancelled).map(|j| j.created).max();
+        Some(due_in(now(), last.unwrap_or(self.started), hours))
+    }
+
+    /// Queues the scheduled update if it is due. Returns the job id.
+    pub fn enqueue_scheduled_if_due(&self) -> Option<u64> {
+        if self.secs_until_due()? > 0 {
+            return None;
+        }
+        let ids: Vec<String> = self.config.lock().unwrap().tracked_artists.keys().cloned().collect();
+        let label = format!("Scheduled update of {} tracked artist{}", ids.len(), if ids.len() == 1 { "" } else { "s" });
+        Some(self.add_job(JobKind::Tracked { ids, scheduled: true }, label))
     }
 
     pub fn is_busy(&self) -> bool {
@@ -282,6 +336,71 @@ impl Shared {
         let mut jobs = self.jobs.lock().unwrap();
         jobs.list.retain(|j| matches!(j.status, Status::Queued | Status::Running));
         self.save_jobs(&jobs);
+    }
+}
+
+/// Seconds from `now` until `last + hours` (0 when already past).
+pub fn due_in(now: u64, last: u64, hours: u32) -> u64 {
+    (last + hours as u64 * 3600).saturating_sub(now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared(hours: Option<u32>, tracked: bool) -> Shared {
+        let mut cfg = Config::default();
+        cfg.tracked_schedule_hours = hours;
+        if tracked {
+            cfg.tracked_artists.insert("a".into(), "A".into());
+        }
+        Shared::ephemeral(cfg)
+    }
+
+    #[test]
+    fn due_math() {
+        assert_eq!(due_in(1000, 1000, 1), 3600);
+        assert_eq!(due_in(5000, 1000, 1), 0);
+    }
+
+    #[test]
+    fn schedule_needs_setting_and_tracked_artists() {
+        assert!(shared(None, true).secs_until_due().is_none());
+        assert!(shared(Some(0), true).secs_until_due().is_none());
+        assert!(shared(Some(6), false).secs_until_due().is_none());
+        let s = shared(Some(6), true);
+        let wait = s.secs_until_due().unwrap();
+        assert!(wait > 6 * 3600 - 5 && wait <= 6 * 3600); // counted from server start
+        assert!(s.enqueue_scheduled_if_due().is_none());
+    }
+
+    #[test]
+    fn due_schedule_queues_once_and_waits_for_the_next_interval() {
+        let mut s = shared(Some(1), true);
+        s.started = now() - 2 * 3600;
+        let id = s.enqueue_scheduled_if_due().expect("overdue, so it queues");
+        assert!(s.enqueue_scheduled_if_due().is_none(), "already queued");
+        s.cancel_job(id);
+        assert!(s.secs_until_due().unwrap() > 0 || s.enqueue_scheduled_if_due().is_some(), "a cancelled run does not postpone the schedule");
+        let s = shared(Some(1), true);
+        s.add_job(JobKind::Tracked { ids: vec!["a".into()], scheduled: false }, "x".into());
+        let job = s.start_next().unwrap();
+        s.finish_job(job.id, Status::Done, None);
+        let wait = s.secs_until_due().unwrap();
+        assert!(wait > 3500, "a manual run counts toward the interval, got {}", wait);
+    }
+
+    #[test]
+    fn new_count_covers_jobs_finished_since_last_seen() {
+        let s = shared(None, false);
+        s.seen.store(now() - 10, Ordering::SeqCst);
+        let id = s.add_job(JobKind::Identify, "x".into());
+        let job = s.start_next().unwrap();
+        s.push_step(job.id, Step { added: vec![Added::default(), Added::default()], ..Default::default() });
+        s.finish_job(id, Status::Done, None);
+        assert_eq!(s.new_count(), 2);
+        s.seen.store(now() + 5, Ordering::SeqCst);
+        assert_eq!(s.new_count(), 0);
     }
 }
 

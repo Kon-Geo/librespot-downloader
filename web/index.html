@@ -36,7 +36,7 @@
     <li class="nav-item"><button class="nav-link active" data-tab="queue">Queue <span id="queueBadge" class="badge text-bg-primary d-none"></span></button></li>
     <li class="nav-item"><button class="nav-link" data-tab="library">Library</button></li>
     <li class="nav-item"><button class="nav-link" data-tab="artists">Artists &amp; genres <span id="unsortedBadge" class="badge text-bg-warning d-none"></span></button></li>
-    <li class="nav-item"><button class="nav-link" data-tab="tracked">Tracked</button></li>
+    <li class="nav-item"><button class="nav-link" data-tab="tracked">Tracked <span id="newBadge" class="badge text-bg-success d-none"></span></button></li>
     <li class="nav-item"><button class="nav-link" data-tab="vdj">VirtualDJ</button></li>
     <li class="nav-item"><button class="nav-link" data-tab="log">Log</button></li>
   </ul>
@@ -113,6 +113,14 @@
           </div>
           <div class="form-text">You can also star artists from the Artists tab or the Library.</div>
         </div></div>
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+          <label class="small mb-0" for="schedule">Auto-update</label>
+          <select id="schedule" class="form-select form-select-sm w-auto">
+            <option value="">Off</option><option value="6">Every 6 hours</option><option value="12">Every 12 hours</option><option value="24">Daily</option><option value="168">Weekly</option>
+          </select>
+          <span class="small text-body-secondary" id="nextRun"></span>
+        </div>
+        <div class="form-text mb-2">Scheduled updates only run while this server is running.</div>
         <div class="d-flex gap-2 mb-2">
           <button class="btn btn-primary" data-act="runTracked">Download all tracked</button>
           <button class="btn btn-outline-primary" data-act="runTrackedSel">Download selected</button>
