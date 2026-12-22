@@ -69,13 +69,54 @@ async fn asset(content_type: &'static str, body: &'static [u8]) -> Response {
     ([(header::CONTENT_TYPE, HeaderValue::from_static(content_type)), (header::CACHE_CONTROL, HeaderValue::from_static("no-cache"))], body).into_response()
 }
 
-/// Rejects requests whose Host isn't loopback, which blocks DNS-rebinding attacks on the local API.
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host.rsplit_once(':').map(|(a, _)| a).unwrap_or(host), "127.0.0.1" | "localhost" | "[::1]")
+}
+
+/// Rejects requests whose Host isn't loopback (DNS rebinding), and state-changing requests whose
+/// Origin is another site (CSRF: a web page you visit could otherwise POST to this local API).
 async fn host_guard(req: Request, next: Next) -> Response {
-    let ok = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).map(|h| {
-        let host = h.rsplit_once(':').map(|(a, _)| a).unwrap_or(h);
-        matches!(host, "127.0.0.1" | "localhost" | "[::1]")
-    }).unwrap_or(false);
-    if ok { next.run(req).await } else { (StatusCode::FORBIDDEN, "Forbidden host").into_response() }
+    let host_ok = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).map(is_loopback_host).unwrap_or(false);
+    let origin_ok = req.method() == axum::http::Method::GET || match req.headers().get(header::ORIGIN) {
+        None => true, // non-browser clients (curl) send no Origin
+        Some(o) => o.to_str().ok()
+            .and_then(|o| o.strip_prefix("http://"))
+            .map(is_loopback_host)
+            .unwrap_or(false),
+    };
+    if host_ok && origin_ok { next.run(req).await } else { (StatusCode::FORBIDDEN, "Forbidden").into_response() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request as HttpRequest};
+    use tower::ServiceExt;
+
+    fn app() -> Router {
+        router(Arc::new(Shared::new(crate::config::Config::default())))
+    }
+
+    async fn status(method: &str, uri: &str, headers: &[(&str, &str)]) -> StatusCode {
+        let mut b = HttpRequest::builder().method(method).uri(uri);
+        for (k, v) in headers { b = b.header(*k, *v); }
+        app().oneshot(b.body(Body::empty()).unwrap()).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn blocks_foreign_host_and_cross_site_posts() {
+        assert_eq!(status("GET", "/api/state", &[("host", "127.0.0.1:8080")]).await, StatusCode::OK);
+        assert_eq!(status("GET", "/api/state", &[("host", "evil.example")]).await, StatusCode::FORBIDDEN);
+        assert_eq!(status("POST", "/api/jobs/clear", &[("host", "localhost:8080"), ("origin", "https://evil.example")]).await, StatusCode::FORBIDDEN);
+        assert_eq!(status("POST", "/api/jobs/clear", &[("host", "localhost:8080"), ("origin", "http://localhost:8080")]).await, StatusCode::OK);
+        assert_eq!(status("POST", "/api/jobs/clear", &[("host", "localhost:8080")]).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn file_api_refuses_escapes() {
+        let s = status("GET", "/api/fs?path=..%2F..", &[("host", "localhost")]).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
 }
 
 // ---------- status, queue ----------

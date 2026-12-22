@@ -43,3 +43,16 @@ downloaded track's id, and shows the genre menu. Answers are saved to `config.js
 - `sort --dry-run`: only reports what would happen; nothing is asked, written or moved.
 - Before the first write, `config.json` is copied to `config.json.bak` (an existing `.bak` is never overwritten).
 - `q` at the menu stops; Enter skips an artist. Folders without recognisable files are listed as skipped.
+
+## Web panel
+
+    cargo run --release -- serve [--port 8080]
+
+Opens a panel at `http://127.0.0.1:8080/` (loopback only; foreign Host/Origin headers are refused). The plain
+`cargo run` stdin prompt still works. `serve --offline` skips the Spotify login and downloads (browse/manage files only).
+
+- **Queue**: paste Spotify links; one job per link, processed one at a time. Stop the running job, cancel queued ones, open a finished job to see which tracks it added. Jobs persist in `.cache/jobs.json`.
+- **Library**: file explorer over `root_folder` with BPM, key, length, bitrate, cue count and analysed/not-in-VDJ status from VirtualDJ. Create folders, rename, move (folder picker) and delete (to the Recycle Bin). Changes are refused while a job runs.
+- **Artists & genres**: all known artists, filter by genre/unsorted, bulk-assign a genre (the folder is re-filed; while a job runs the move waits until it finishes). *Identify artists* fills in names for ids and matches folders in the default genre to artists.
+- **Tracked**: star artists (here, in Artists or in the Library) or paste an artist link. *Download all tracked* / *selected* updates just those artists and reports new tracks per artist and album, kept per run.
+- **VirtualDJ**: `database.xml` is found under `Documents\VirtualDJ` (or set `vdj_database` in `config.json`) and is **only read**. Moving/deleting files does not update it, so cues/beatgrids stay on the old path; the tab lists entries whose file is gone and where a same-named file now is.
