@@ -94,7 +94,7 @@ mod tests {
     use tower::ServiceExt;
 
     fn app() -> Router {
-        router(Arc::new(Shared::new(crate::config::Config::default())))
+        router(Arc::new(Shared::ephemeral(crate::config::Config::default())))
     }
 
     async fn status(method: &str, uri: &str, headers: &[(&str, &str)]) -> StatusCode {

@@ -103,12 +103,22 @@ pub struct Shared {
     /// Folder moves requested while a download was running; the worker applies them between jobs.
     pub pending_moves: Mutex<Vec<(PathBuf, PathBuf)>>,
     pub config_backed_up: AtomicBool,
+    /// False in tests so they never write into the working directory.
+    persist: bool,
 }
 
 impl Shared {
     pub fn new(config: Config) -> Self {
+        Self::build(config, true)
+    }
+
+    fn new_empty(config: Config) -> Self {
+        Self::build(config, false)
+    }
+
+    fn build(config: Config, load: bool) -> Self {
         let mut jobs = Jobs { list: Vec::new(), next_id: 1 };
-        if let Some(mut list) = fs::read_to_string(JOBS_FILE).ok().and_then(|s| serde_json::from_str::<Vec<Job>>(&s).ok()) {
+        if let Some(mut list) = fs::read_to_string(JOBS_FILE).ok().filter(|_| load).and_then(|s| serde_json::from_str::<Vec<Job>>(&s).ok()) {
             for job in &mut list {
                 if job.status == Status::Running {
                     job.status = Status::Failed;
@@ -119,7 +129,7 @@ impl Shared {
             jobs.next_id = list.iter().map(|j| j.id).max().unwrap_or(0) + 1;
             jobs.list = list;
         }
-        let index = fs::read_to_string(INDEX_FILE).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let index = fs::read_to_string(INDEX_FILE).ok().filter(|_| load).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         Self {
             jobs: Mutex::new(jobs),
             log: Mutex::new(LogBuf::default()),
@@ -131,7 +141,13 @@ impl Shared {
             busy: AtomicBool::new(false),
             pending_moves: Mutex::new(Vec::new()),
             config_backed_up: AtomicBool::new(false),
+            persist: load,
         }
+    }
+
+    /// A `Shared` that never reads or writes `.cache/` (for tests).
+    pub fn ephemeral(config: Config) -> Self {
+        Self::new_empty(config)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -159,6 +175,9 @@ impl Shared {
     pub fn update_index<R>(&self, f: impl FnOnce(&mut ArtistIndex) -> R) -> R {
         let mut index = self.index.lock().unwrap();
         let result = f(&mut index);
+        if !self.persist {
+            return result;
+        }
         if let Ok(json) = serde_json::to_string_pretty(&*index) {
             let _ = fs::create_dir_all(".cache");
             let _ = fs::write(INDEX_FILE, json);
@@ -176,7 +195,10 @@ impl Shared {
         }
     }
 
-    fn save_jobs(jobs: &Jobs) {
+    fn save_jobs(&self, jobs: &Jobs) {
+        if !self.persist {
+            return;
+        }
         let skip = jobs.list.len().saturating_sub(MAX_FINISHED_JOBS + 50);
         if let Ok(json) = serde_json::to_string(&jobs.list[skip..]) {
             let _ = fs::create_dir_all(".cache");
@@ -192,7 +214,7 @@ impl Shared {
             id, kind, label, status: Status::Queued, created: now(),
             started: None, finished: None, progress: String::new(), steps: Vec::new(), error: None,
         });
-        Self::save_jobs(&jobs);
+        self.save_jobs(&jobs);
         drop(jobs);
         self.notify.notify_one();
         id
@@ -207,7 +229,7 @@ impl Shared {
         let job = job.clone();
         self.cancel.store(false, Ordering::SeqCst);
         self.busy.store(true, Ordering::SeqCst);
-        Self::save_jobs(&jobs);
+        self.save_jobs(&jobs);
         Some(job)
     }
 
@@ -234,7 +256,7 @@ impl Shared {
             job.progress.clear();
         }
         self.busy.store(false, Ordering::SeqCst);
-        Self::save_jobs(&jobs);
+        self.save_jobs(&jobs);
     }
 
     /// Cancels a queued job, or asks the running one to stop. Returns false for unknown/finished jobs.
@@ -245,7 +267,7 @@ impl Shared {
             Status::Queued => {
                 job.status = Status::Cancelled;
                 job.finished = Some(now());
-                Self::save_jobs(&jobs);
+                self.save_jobs(&jobs);
                 true
             }
             Status::Running => {
@@ -259,7 +281,7 @@ impl Shared {
     pub fn clear_finished(&self) {
         let mut jobs = self.jobs.lock().unwrap();
         jobs.list.retain(|j| matches!(j.status, Status::Queued | Status::Running));
-        Self::save_jobs(&jobs);
+        self.save_jobs(&jobs);
     }
 }
 

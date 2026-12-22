@@ -55,7 +55,8 @@ impl DLContext {
 
     pub fn progress(&self, msg: &str) {
         if let Some(shared) = &self.shared {
-            shared.set_progress(msg);
+            let st = &self.stats;
+            shared.set_progress(&format!("{} · this step: {} new, {} skipped, {} failed", msg, st.downloaded, st.skipped, st.failed));
         }
     }
 }
