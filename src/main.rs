@@ -64,6 +64,7 @@ async fn serve(port: u16, offline: bool, logger: &UiLogger) -> Result<(), Error>
     let _ = logger.shared.set(shared.clone());
 
     if offline {
+        shared.offline.store(true, std::sync::atomic::Ordering::SeqCst);
         warn!("Offline mode: downloads are disabled, jobs will stay queued");
         if let Err(e) = web::serve(shared, port).await {
             eprintln!("Web server stopped: {} (is port {} already in use?)", e, port);

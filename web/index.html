@@ -32,6 +32,7 @@
 </nav>
 
 <div class="container-fluid">
+  <div id="offlineBanner" class="alert alert-warning d-none"><b>Offline mode.</b> Downloads, Identify, tracked updates and missing-tracks checks need Spotify and will not run. Restart with <code>cargo run --release -- serve</code> (without <code>--offline</code>).</div>
   <ul class="nav nav-tabs mb-3" id="tabs">
     <li class="nav-item"><button class="nav-link active" data-tab="queue">Queue <span id="queueBadge" class="badge text-bg-primary d-none"></span></button></li>
     <li class="nav-item"><button class="nav-link" data-tab="library">Library</button></li>

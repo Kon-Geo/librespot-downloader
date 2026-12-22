@@ -32,6 +32,7 @@ fs.writeFileSync(path.join(work, 'config.json'), JSON.stringify({
   artist_genres: { [BAND_ID]: ['Rock'] }, artist_names: { [BAND_ID]: 'Band' }, vdj_database: vdjPath,
 }));
 fs.mkdirSync(path.join(work, '.cache'));
+fs.writeFileSync(path.join(work, '.cache', 'jobs.json'), JSON.stringify([{ id: 1, kind: { type: 'download', url: 'https://open.spotify.com/album/' + A }, label: 'album ' + A, status: 'queued', created: Math.floor(Date.now() / 1000), started: null, finished: null, progress: '', steps: [], error: null }]));
 fs.writeFileSync(path.join(work, '.cache', 'artist_index.json'), JSON.stringify({ [NEW_ID]: { name: 'New Artist', folder: 'New Artist' } }));
 
 const server = spawn(EXE, ['serve', '--offline', '--port', String(PORT)], { cwd: work, stdio: 'ignore' });
@@ -69,14 +70,15 @@ try {
   check('page loads and polls state', true);
   check('Bootstrap is applied (offline vendored copy)', await page.evaluate(() => typeof bootstrap !== 'undefined' && getComputedStyle(document.querySelector('.navbar')).display === 'flex'));
 
-  // --- Queue
-  await page.type('#urls', 'https://open.spotify.com/album/' + A + ' not-a-link');
+  // --- Queue (offline mode: nothing can run, and the panel must say so)
+  await page.waitForFunction(() => !document.querySelector('#offlineBanner').classList.contains('d-none'), { timeout: 5000 });
+  check('offline mode is announced in a banner', true);
+  await page.type('#urls', 'https://open.spotify.com/album/' + A);
   await click('[data-act=queueDownload]');
-  await page.waitForFunction(() => document.querySelector('#jobsBody').innerText.includes('album'));
+  await waitToast(/offline mode/);
+  check('queue: adding a job in offline mode is refused with an explanation', true);
   let rows = await rowsText();
-  check('queue: valid link becomes a queued job', rows.some((r) => /album .*queued/.test(r)), rows.join(' | '));
-  await waitToast(/not Spotify links/);
-  check('queue: invalid link is reported', true);
+  check('queue: a job restored from a previous session is listed as queued', rows.some((r) => /album .*queued/.test(r)), rows.join(' | '));
   await click('[data-act=cancelJob]');
   await page.waitForFunction(() => document.querySelector('#jobsBody').innerText.includes('cancelled'), { timeout: 5000 });
   check('queue: queued job can be cancelled', true);
@@ -120,9 +122,8 @@ try {
   rows = await rowsText();
   check('tracked: tracked artist listed with its genre', rows.some((r) => r.includes('New Artist') && r.includes('Pop')), rows.join(' | '));
   await click('[data-act=runTracked]');
-  await waitToast(/Tracked update queued/);
-  await page.waitForFunction(() => document.querySelector('#runPick').options.length > 0);
-  check('tracked: "Download all tracked" queues a job and shows its report area', (await text('#report')).length > 0);
+  await waitToast(/offline mode/);
+  check('tracked: "Download all tracked" is refused in offline mode', true);
   await page.select('#schedule', '12');
   await waitToast(/Auto-update saved/);
   await page.waitForFunction(() => document.querySelector('#nextRun').textContent.startsWith('next:') || document.querySelector('#nextRun').textContent.includes('queued'), { timeout: 5000 });

@@ -113,6 +113,8 @@ pub struct Shared {
     persist: bool,
     /// When the server started; schedules count from here if no update has run yet.
     pub started: u64,
+    /// Offline mode: no Spotify session and no worker, so queued jobs never run.
+    pub offline: AtomicBool,
     /// Tracks added by jobs that finished before this time have been "seen" in the Tracked tab.
     pub seen: std::sync::atomic::AtomicU64,
 }
@@ -153,6 +155,7 @@ impl Shared {
             config_backed_up: AtomicBool::new(false),
             persist: load,
             started: now(),
+            offline: AtomicBool::new(false),
             seen: std::sync::atomic::AtomicU64::new(
                 fs::read_to_string(SEEN_FILE).ok().filter(|_| load).and_then(|s| s.trim().parse().ok()).unwrap_or_else(now),
             ),

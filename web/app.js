@@ -73,6 +73,7 @@ async function pollState() {
   const qb = $('#queueBadge');
   qb.classList.toggle('d-none', !(running || queued));
   qb.textContent = (running ? 1 : 0) + queued;
+  $('#offlineBanner').classList.toggle('d-none', !state.offline);
   renderQueue(running);
   renderNewBadge();
   if (prevBusy && !state.busy) { // a job just finished: refresh whatever is on screen

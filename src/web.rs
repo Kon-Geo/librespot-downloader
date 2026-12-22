@@ -28,6 +28,15 @@ fn bad(msg: impl Into<String>) -> (StatusCode, Json<Value>) {
     err(StatusCode::BAD_REQUEST, msg)
 }
 
+/// Offline mode has no worker, so a queued job would sit there forever.
+fn require_online(s: &Shared) -> Result<(), (StatusCode, Json<Value>)> {
+    if s.offline.load(std::sync::atomic::Ordering::SeqCst) {
+        Err(err(StatusCode::CONFLICT, "The panel is in offline mode, so this can't run. Restart it without --offline: cargo run --release -- serve"))
+    } else {
+        Ok(())
+    }
+}
+
 fn busy_err() -> (StatusCode, Json<Value>) {
     err(StatusCode::CONFLICT, "A job is running; file changes are paused until it finishes")
 }
@@ -152,6 +161,7 @@ async fn api_state(State(s): State<Arc<Shared>>) -> Json<Value> {
         "tracked": cfg.tracked_artists.len(),
         "pending_moves": s.pending_moves.lock().unwrap().len(),
         "new_count": s.new_count(),
+        "offline": s.offline.load(std::sync::atomic::Ordering::SeqCst),
     }))
 }
 
@@ -184,6 +194,7 @@ async fn api_clear(State(s): State<Arc<Shared>>) -> Json<Value> {
 struct DownloadReq { urls: String }
 
 async fn api_queue_download(State(s): State<Arc<Shared>>, Json(req): Json<DownloadReq>) -> Res {
+    require_online(&s)?;
     let (mut queued, mut invalid) = (Vec::new(), Vec::new());
     for url in req.urls.split_whitespace() {
         match parse_url(url) {
@@ -204,6 +215,7 @@ async fn api_queue_download(State(s): State<Arc<Shared>>, Json(req): Json<Downlo
 struct TrackedRunReq { ids: Option<Vec<String>> }
 
 async fn api_queue_tracked(State(s): State<Arc<Shared>>, Json(req): Json<TrackedRunReq>) -> Res {
+    require_online(&s)?;
     let cfg = s.cfg();
     let ids: Vec<String> = match req.ids {
         Some(ids) => ids.into_iter().filter(|id| cfg.tracked_artists.contains_key(id)).collect(),
@@ -218,6 +230,7 @@ async fn api_queue_tracked(State(s): State<Arc<Shared>>, Json(req): Json<Tracked
 }
 
 async fn api_queue_missing(State(s): State<Arc<Shared>>, Json(req): Json<TrackedRunReq>) -> Res {
+    require_online(&s)?;
     let cfg = s.cfg();
     let ids: Vec<String> = match req.ids {
         Some(ids) => ids.into_iter().filter(|id| cfg.tracked_artists.contains_key(id)).collect(),
@@ -231,9 +244,10 @@ async fn api_queue_missing(State(s): State<Arc<Shared>>, Json(req): Json<Tracked
     Ok(Json(json!({ "queued": [id] })))
 }
 
-async fn api_queue_identify(State(s): State<Arc<Shared>>) -> Json<Value> {
+async fn api_queue_identify(State(s): State<Arc<Shared>>) -> Res {
+    require_online(&s)?;
     let id = s.add_job(JobKind::Identify, "Identify artists and folders".into());
-    Json(json!({ "queued": [id] }))
+    Ok(Json(json!({ "queued": [id] })))
 }
 
 // ---------- artists, genres, tracking ----------
